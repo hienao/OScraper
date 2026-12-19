@@ -244,6 +244,11 @@ func TestBatchScrapeSubmitsUniqueMatchesAndSkipsAmbiguous(t *testing.T) {
 	if byStatus[4].Status != "submitted" {
 		t.Fatalf("candidate with known TMDB id was not submitted: %#v", byStatus[4])
 	}
+	for _, search := range previewer.searches {
+		if !search.Unfiltered {
+			t.Fatal("batch must consider all matches")
+		}
+	}
 	if len(previewer.searches) != 3 {
 		t.Fatalf("search should run for every candidate without a TMDB id: %#v", previewer.searches)
 	}

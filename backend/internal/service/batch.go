@@ -400,8 +400,10 @@ func (s *BatchScrapeService) processItem(ctx context.Context, batch *model.Scrap
 		return batchItemResult{status: "failed", detail: "Media candidate no longer exists"}
 	}
 	tmdbID := 0
-	if candidate.TMDBID != nil {
-		tmdbID = *candidate.TMDBID
+	if id, idErr := candidateTMDBID(candidate); idErr != nil {
+		return batchItemResult{status: "failed", detail: errorDetail(idErr)}
+	} else if id != 0 {
+		tmdbID = id
 	} else {
 		results, err := s.searchWithRetry(ctx, batch, candidate)
 		if err != nil {
@@ -442,7 +444,8 @@ func (s *BatchScrapeService) processItem(ctx context.Context, batch *model.Scrap
 }
 
 func (s *BatchScrapeService) searchWithRetry(ctx context.Context, batch *model.ScrapeBatchRun, candidate *model.MediaCandidate) ([]tmdb.SearchResult, error) {
-	command := SearchPreviewCommand{CandidateID: candidate.ID, Title: candidate.ParsedTitle, Year: candidateYear(candidate)}
+	// Batch matching must see every candidate so ambiguity still blocks submission.
+	command := SearchPreviewCommand{Unfiltered: true, CandidateID: candidate.ID, Title: candidate.ParsedTitle, Year: candidateYear(candidate)}
 	var results []tmdb.SearchResult
 	var err error
 	for attempt := 0; ; attempt++ {

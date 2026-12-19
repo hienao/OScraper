@@ -168,8 +168,8 @@ func (c *Client) Detail(ctx context.Context, config Config, mediaType string, id
 		return nil, &Error{Code: "tmdb.invalid_response", Message: "TMDB returned invalid media details", Cause: err}
 	}
 	title := firstNonBlank(item.Title, item.Name, item.OriginalTitle, item.OriginalName)
-	if item.ID <= 0 || title == "" {
-		return nil, &Error{Code: "tmdb.invalid_response", Message: "TMDB media details are incomplete"}
+	if item.ID != id || title == "" {
+		return nil, &Error{Code: "tmdb.invalid_response", Message: "TMDB returned incomplete or mismatched media details"}
 	}
 	date := firstNonBlank(item.ReleaseDate, item.FirstAirDate)
 	return &Detail{

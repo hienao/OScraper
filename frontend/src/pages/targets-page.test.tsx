@@ -250,3 +250,81 @@ it('distinguishes a TMDB rate limit from a manual stop', async () => {
   expect(await screen.findByText(/因 TMDB 连续限流已中止/)).toBeInTheDocument()
   expect(screen.getByText('已跳过 · TMDB 限流')).toBeInTheDocument()
 })
+
+const nezha = { ...batchCandidates[0], parsed_title: '哪吒之魔童闹海', year: 2025, path: '/media/movie/哪吒之魔童闹海 (2025) {tmdbid=980477}' }
+const feature = { id: 980477, title: nezha.parsed_title, year: 2025, vote_average: 8 }
+const documentary = { id: 1432009, title: '不破不立：哪吒之魔童闹海幕后纪录片', year: 2025, vote_average: 9 }
+
+async function openMatch(knownID: boolean) {
+  mocks.targetScan.mockResolvedValue({
+    id: 8, target_id: 2, status: 'succeeded', candidate_count: 1, video_count: 1, scraped_candidate_count: 0,
+    created_at: new Date().toISOString(), candidates: [{ ...nezha, tmdb_id: knownID ? feature.id : undefined }],
+  })
+  renderTargets()
+  fireEvent.click(await screen.findByRole('button', { name: '扫描媒体' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'TMDB 预览' }))
+}
+
+it('repeats an unchanged query without default filtering and allows a different selection', async () => {
+  mocks.previewSearch.mockResolvedValueOnce([feature]).mockResolvedValueOnce([feature, documentary])
+  mocks.previewCreate.mockRejectedValueOnce(new Error('TMDB unavailable'))
+  await openMatch(false)
+  await screen.findByRole('button', { name: '使用该匹配' })
+  const query = { candidate_id: 11, title: nezha.parsed_title, year: 2025 }
+  expect(mocks.previewSearch).toHaveBeenCalledWith(2, { ...query, manual: false })
+  expect(screen.queryByText(documentary.title)).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: '搜索 TMDB' }))
+  expect(await screen.findByText(documentary.title)).toBeInTheDocument()
+  expect(mocks.previewSearch).toHaveBeenLastCalledWith(2, { ...query, manual: true })
+  expect(mocks.previewCreate).not.toHaveBeenCalled()
+  fireEvent.click(screen.getAllByRole('button', { name: '使用该匹配' })[1])
+  await screen.findByText(/TMDB unavailable/)
+  expect(mocks.previewCreate).toHaveBeenCalledWith(2, expect.objectContaining({ tmdb_id: documentary.id }))
+})
+
+it('keeps a manual recovery path after a failed ID lookup', async () => {
+  mocks.previewCreate.mockRejectedValueOnce(new Error('TMDB media item was not found'))
+  mocks.previewSearch.mockResolvedValueOnce([feature, documentary])
+  await openMatch(true)
+  await screen.findByText(/请核对片名和年份/)
+  expect(mocks.previewCreate).toHaveBeenCalledWith(2, expect.objectContaining({ tmdb_id: feature.id }))
+  expect(mocks.previewSearch).not.toHaveBeenCalled()
+  fireEvent.change(screen.getByLabelText('年份'), { target: { value: '' } })
+  fireEvent.click(screen.getByRole('button', { name: '搜索 TMDB' }))
+  await screen.findByText(documentary.title)
+  expect(mocks.previewSearch).toHaveBeenCalledWith(2, { candidate_id: 11, title: nezha.parsed_title, year: undefined, manual: true })
+})
+
+it('ignores a late ID preview after manual search', async () => {
+  let reject!: (error: Error) => void
+  mocks.previewCreate.mockReturnValueOnce(new Promise((_, fail) => { reject = fail }))
+  mocks.previewSearch.mockResolvedValueOnce([documentary])
+  await openMatch(true)
+  await waitFor(() => expect(mocks.previewCreate).toHaveBeenCalled())
+  fireEvent.click(screen.getByRole('button', { name: '搜索 TMDB' }))
+  await screen.findByText(documentary.title)
+  await act(async () => reject(new Error('stale lookup')))
+  expect(screen.queryByText(/stale lookup/)).toBeNull()
+  expect(screen.getByText(documentary.title)).toBeInTheDocument()
+})
+
+it('discards the previous candidate’s search after reopening the dialog', async () => {
+  let resolve!: (results: typeof feature[]) => void
+  mocks.previewSearch.mockReturnValueOnce(new Promise((done) => { resolve = done }))
+    .mockResolvedValueOnce([{ ...feature, id: 679, title: 'Aliens', year: 1986 }])
+  mocks.targetScan.mockResolvedValue({
+    id: 8, target_id: 2, status: 'succeeded', candidate_count: 2, video_count: 2, scraped_candidate_count: 0,
+    created_at: new Date().toISOString(), candidates: [nezha, batchCandidates[1]],
+  })
+  renderTargets()
+  fireEvent.click(await screen.findByRole('button', { name: '扫描媒体' }))
+  const buttons = await screen.findAllByRole('button', { name: 'TMDB 预览' })
+  fireEvent.click(buttons[0])
+  await waitFor(() => expect(mocks.previewSearch).toHaveBeenCalledTimes(1))
+  fireEvent.click(screen.getAllByRole('button', { name: '关闭' })[0])
+  fireEvent.click(buttons[1])
+  await screen.findByRole('heading', { name: 'Aliens' })
+  await act(async () => resolve([feature]))
+  expect(screen.getByRole('heading', { name: 'Aliens' })).toBeInTheDocument()
+  expect(screen.queryByRole('heading', { name: feature.title })).toBeNull()
+})

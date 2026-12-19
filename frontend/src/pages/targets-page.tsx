@@ -156,22 +156,39 @@ export function TargetsPage() {
     },
   })
   const searchTMDB = useMutation({
-    mutationFn: ({ candidate, title, year }: { candidate: MediaCandidate; title: string; year?: number }) => previewApi.search(candidate.target_id, { candidate_id: candidate.id, title, year }),
-    onSuccess: (results) => setSearchResults(results),
-    onError: (error) => setMatchError(errorMessage(error, t('targets.matchError'))),
+    mutationFn: ({ candidate, title, year, manual }: { candidate: MediaCandidate; title: string; year?: number; manual: boolean }) =>
+      previewApi.search(candidate.target_id, { candidate_id: candidate.id, title, year, manual }),
   })
   const createPreview = useMutation({
-    mutationFn: ({ candidate, tmdbId, versionLabels }: { candidate: MediaCandidate; tmdbId?: number; versionLabels?: Record<string, string> }) => previewApi.create(candidate.target_id, { candidate_id: candidate.id, tmdb_id: tmdbId, movie_version_labels: versionLabels }),
-    onSuccess: (result) => {
-      setPreview(result)
-      setMovieVersionLabels(Object.fromEntries((result.plan.movie_versions ?? []).map((version) => [version.source_path, version.label])))
-    },
-    onError: (error) => setMatchError(errorMessage(error, t('targets.previewError'))),
+    mutationFn: ({ candidate, tmdbId, versionLabels }: { candidate: MediaCandidate; tmdbId: number; versionLabels?: Record<string, string> }) =>
+      previewApi.create(candidate.target_id, { candidate_id: candidate.id, tmdb_id: tmdbId, movie_version_labels: versionLabels }),
   })
+
+  // Per-call callbacks detach on reset, so a late response cannot replace a newer search or preview.
+  function searchMatches(candidate: MediaCandidate, title: string, year: number | undefined, manual: boolean) {
+    createPreview.reset()
+    setMatchError(null)
+    setPreview(null)
+    setSearchResults([])
+    searchTMDB.mutate({ candidate, title, year, manual }, {
+      onSuccess: setSearchResults,
+      onError: (error) => setMatchError(errorMessage(error, t('targets.matchError'))),
+    })
+  }
+
+  function selectMatch(candidate: MediaCandidate, tmdbId: number, versionLabels?: Record<string, string>) {
+    setMatchError(null)
+    createPreview.mutate({ candidate, tmdbId, versionLabels }, {
+      onSuccess: (result) => {
+        setPreview(result)
+        setMovieVersionLabels(Object.fromEntries((result.plan.movie_versions ?? []).map((version) => [version.source_path, version.label])))
+      },
+      onError: (error) => setMatchError(errorMessage(error, t('targets.previewError'))),
+    })
+  }
+
   const executeJob = useMutation({
     mutationFn: (value: ScrapePreview) => jobApi.submit(value.target_id, { preview_id: value.id, rename_media: value.plan.proposed_directory_creates.length + value.plan.proposed_directory_renames.length + value.plan.proposed_file_renames.length > 0, confirm_directory_fingerprint: value.fingerprint }, createIdempotencyKey()),
-    onSuccess: () => { setMatchCandidate(null); void navigate('/jobs') },
-    onError: (error) => setMatchError(errorMessage(error, t('targets.executeError'))),
   })
   const tree = useQuery({
     queryKey: ['target-tree', browsing?.id, browserPath],
@@ -221,6 +238,9 @@ export function TargetsPage() {
     scan.mutate(target)
   }
   function startMatch(candidate: MediaCandidate) {
+    searchTMDB.reset()
+    createPreview.reset()
+    executeJob.reset()
     setMatchCandidate(candidate)
     setSearchTitle(candidate.parsed_title)
     setSearchYear(candidate.year ? String(candidate.year) : '')
@@ -228,26 +248,26 @@ export function TargetsPage() {
     setPreview(null)
     setMovieVersionLabels({})
     setMatchError(null)
-    if (candidate.tmdb_id) createPreview.mutate({ candidate, tmdbId: candidate.tmdb_id })
-    else searchTMDB.mutate({ candidate, title: candidate.parsed_title, year: candidate.year })
+    if (candidate.tmdb_id) selectMatch(candidate, candidate.tmdb_id)
+    else searchMatches(candidate, candidate.parsed_title, candidate.year, false)
   }
   function runSearch(event: FormEvent) {
     event.preventDefault()
     if (!matchCandidate) return
-    setMatchError(null)
-    setPreview(null)
-    searchTMDB.mutate({ candidate: matchCandidate, title: searchTitle.trim(), year: searchYear ? Number(searchYear) : undefined })
+    searchMatches(matchCandidate, searchTitle.trim(), searchYear ? Number(searchYear) : undefined, true)
   }
 
   function executePreview(value: ScrapePreview) {
     const renameCount = value.plan.proposed_directory_creates.length + value.plan.proposed_directory_renames.length + value.plan.proposed_file_renames.length
-    if (window.confirm(t('targets.executeConfirm', { renames: renameCount, files: value.plan.artifacts.length }))) executeJob.mutate(value)
+    if (window.confirm(t('targets.executeConfirm', { renames: renameCount, files: value.plan.artifacts.length }))) executeJob.mutate(value, {
+      onSuccess: () => { setMatchCandidate(null); void navigate('/jobs') },
+      onError: (error) => setMatchError(errorMessage(error, t('targets.executeError'))),
+    })
   }
 
   function applyMovieVersionLabels() {
     if (!matchCandidate || !preview) return
-    setMatchError(null)
-    createPreview.mutate({ candidate: matchCandidate, tmdbId: preview.match.id, versionLabels: movieVersionLabels })
+    selectMatch(matchCandidate, preview.match.id, movieVersionLabels)
   }
 
   async function submit(event: FormEvent) {
@@ -453,17 +473,17 @@ export function TargetsPage() {
 
       {matchCandidate && <AppDialog open onOpenChange={(open) => { if (!open) setMatchCandidate(null) }} width="xl" closeLabel={t('common.close')} title={t('targets.tmdbPreview')} description={<span className="break-all font-mono text-xs">{matchCandidate.path}</span>}>
             <form className="grid gap-3 sm:grid-cols-[1fr_8rem_auto]" onSubmit={runSearch}>
-              <Input value={searchTitle} onChange={(event) => setSearchTitle(event.target.value)} placeholder={t('targets.searchTitle')} required />
-              <Input type="number" min={1870} max={2200} value={searchYear} onChange={(event) => setSearchYear(event.target.value)} placeholder={t('targets.searchYear')} />
-              <Button type="submit" className="gap-2" disabled={searchTMDB.isPending}><Refresh size={16} />{searchTMDB.isPending ? t('targets.searching') : t('targets.searchTMDB')}</Button>
+              <Input aria-label={t('targets.searchTitle')} value={searchTitle} onChange={(event) => setSearchTitle(event.target.value)} placeholder={t('targets.searchTitle')} required />
+              <Input aria-label={t('targets.searchYear')} type="number" min={1870} max={2200} value={searchYear} onChange={(event) => setSearchYear(event.target.value)} placeholder={t('targets.searchYear')} />
+              <Button type="submit" className="gap-2" disabled={searchTMDB.isPending || executeJob.isPending}><Refresh size={16} />{searchTMDB.isPending ? t('targets.searching') : t('targets.searchTMDB')}</Button>
             </form>
-            {matchError && <div className="mt-4"><Message variant="error">{matchError}</Message></div>}
+            {matchError && <div className="mt-4"><Message variant="error">{matchError} {t('targets.matchRetry')}</Message></div>}
             {(searchTMDB.isPending || createPreview.isPending) && <div className="grid min-h-40 place-items-center"><Refresh className="animate-spin text-emerald-600" size={26} /></div>}
             {!preview && !searchTMDB.isPending && !createPreview.isPending && searchResults.length === 0 && !matchError && <p className="py-12 text-center text-sm text-neutral-500">{t('targets.noTMDBResults')}</p>}
             {!preview && searchResults.length > 0 && <div className="mt-5 grid max-h-[58vh] gap-3 overflow-y-auto sm:grid-cols-2">
               {searchResults.map((result) => <article key={result.id} className="flex gap-4 rounded-xl border border-neutral-200 p-4 dark:border-neutral-800">
                 {result.poster_url ? <img className="h-32 w-20 shrink-0 rounded-lg object-cover" src={result.poster_url} alt="" /> : <span className="grid h-32 w-20 shrink-0 place-items-center rounded-lg bg-neutral-100 text-neutral-400 dark:bg-neutral-900"><Movie size={24} /></span>}
-                <div className="min-w-0 flex-1"><h3 className="font-semibold">{result.title}</h3><p className="mt-1 text-xs text-neutral-500">{result.original_title || '—'} · {result.year || '—'} · TMDB {result.id}</p><p className="mt-2 line-clamp-3 text-xs text-neutral-600 dark:text-neutral-400">{result.overview || t('targets.noOverview')}</p><div className="mt-3 flex items-center justify-between gap-2"><Badge variant="outline">★ {result.vote_average.toFixed(1)}</Badge><Button size="sm" onClick={() => createPreview.mutate({ candidate: matchCandidate, tmdbId: result.id })}>{t('targets.selectMatch')}</Button></div></div>
+                <div className="min-w-0 flex-1"><h3 className="font-semibold">{result.title}</h3><p className="mt-1 text-xs text-neutral-500">{result.original_title || '—'} · {result.year || '—'} · TMDB {result.id}</p><p className="mt-2 line-clamp-3 text-xs text-neutral-600 dark:text-neutral-400">{result.overview || t('targets.noOverview')}</p><div className="mt-3 flex items-center justify-between gap-2"><Badge variant="outline">★ {result.vote_average.toFixed(1)}</Badge><Button size="sm" onClick={() => selectMatch(matchCandidate, result.id)}>{t('targets.selectMatch')}</Button></div></div>
               </article>)}
             </div>}
             {preview && <div className="mt-5 space-y-5">
