@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"path"
 	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"oscraper/internal/media"
 	"oscraper/internal/model"
 	"oscraper/internal/openlist"
 	"oscraper/internal/provider/tmdb"
@@ -43,6 +45,7 @@ type CandidateInspector interface {
 }
 
 type SearchPreviewCommand struct {
+	Unfiltered  bool
 	CandidateID uint
 	Title       string
 	Year        int
@@ -132,6 +135,21 @@ func NewPreviewService(db *gorm.DB, settings *SettingService, provider TMDBCatal
 	return previewService
 }
 
+func candidateTMDBID(candidate *model.MediaCandidate) (int, error) {
+	if candidate.TMDBID != nil && *candidate.TMDBID > 0 {
+		return *candidate.TMDBID, nil
+	}
+	// Older scans did not recognize the equals sign in {tmdbid=...}.
+	name := path.Base(candidate.Path) + "/" + path.Base(candidate.RepresentativeFile)
+	if id := media.ExtractTMDBID(name); id != nil {
+		return *id, nil
+	}
+	if candidate.TMDBID != nil || media.HasTMDBMarker(name) {
+		return 0, Conflict("tmdb.invalid_id", "Invalid TMDB ID. Search by title to select a match.")
+	}
+	return 0, nil
+}
+
 func (s *PreviewService) Search(ctx context.Context, targetID uint, request SearchPreviewCommand) ([]tmdb.SearchResult, error) {
 	candidate, _, err := s.requireCandidate(targetID, request.CandidateID)
 	if err != nil {
@@ -142,7 +160,7 @@ func (s *PreviewService) Search(ctx context.Context, targetID uint, request Sear
 		query = candidate.ParsedTitle
 	}
 	year := request.Year
-	if year == 0 && candidate.Year != nil {
+	if !request.Unfiltered && year == 0 && candidate.Year != nil {
 		year = *candidate.Year
 	}
 	config, hasKey, err := s.settings.TMDBConfig()
@@ -152,9 +170,37 @@ func (s *PreviewService) Search(ctx context.Context, targetID uint, request Sear
 	if !hasKey {
 		return nil, Conflict("tmdb.not_configured", "TMDB API key is not configured")
 	}
+	if !request.Unfiltered {
+		id, err := candidateTMDBID(candidate)
+		if err != nil {
+			return nil, err
+		}
+		if id != 0 {
+			d, err := s.provider.Detail(ctx, config, candidate.Kind, id)
+			if err != nil {
+				return nil, mapTMDBError(err)
+			}
+			return []tmdb.SearchResult{{
+				ID: d.ID, MediaType: d.MediaType, Title: d.Title, OriginalTitle: d.OriginalTitle,
+				Year: d.Year, Overview: d.Overview, PosterURL: d.PosterURL, BackdropURL: d.BackdropURL,
+				VoteAverage: d.VoteAverage, VoteCount: d.VoteCount,
+			}}, nil
+		}
+	}
 	results, err := s.provider.Search(ctx, config, candidate.Kind, query, year)
 	if err != nil {
 		return nil, mapTMDBError(err)
+	}
+	if !request.Unfiltered && year > 0 && query != "" {
+		var exact []tmdb.SearchResult
+		for _, result := range results {
+			if result.Year == year && (strings.EqualFold(strings.TrimSpace(result.Title), query) || strings.EqualFold(strings.TrimSpace(result.OriginalTitle), query)) {
+				exact = append(exact, result)
+			}
+		}
+		if len(exact) > 0 {
+			results = exact
+		}
 	}
 	sort.SliceStable(results, func(left, right int) bool {
 		leftYear := year > 0 && results[left].Year == year
@@ -201,8 +247,11 @@ func (s *PreviewService) Create(ctx context.Context, targetID, actorID uint, req
 		return nil, Conflict("tmdb.not_configured", "TMDB API key is not configured")
 	}
 	tmdbID := request.TMDBID
-	if tmdbID == 0 && candidate.TMDBID != nil {
-		tmdbID = *candidate.TMDBID
+	if tmdbID == 0 {
+		tmdbID, err = candidateTMDBID(candidate)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if tmdbID == 0 {
 		results, searchErr := s.Search(ctx, targetID, SearchPreviewCommand{CandidateID: candidate.ID, Title: request.Title, Year: request.Year})
@@ -211,6 +260,9 @@ func (s *PreviewService) Create(ctx context.Context, targetID, actorID uint, req
 		}
 		if len(results) == 0 {
 			return nil, NotFound("tmdb.no_results", "TMDB did not find a matching media item")
+		}
+		if len(results) > 1 {
+			return nil, Conflict("tmdb.ambiguous", "Multiple TMDB matches. Select a match first.")
 		}
 		tmdbID = results[0].ID
 	}

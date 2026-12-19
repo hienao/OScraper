@@ -99,3 +99,16 @@ func TestTMDBRequestUsesConfiguredHTTPProxy(t *testing.T) {
 		t.Fatal("TMDB request did not use the configured proxy")
 	}
 }
+
+func TestRejectMismatchedDetailID(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/3/movie/980477" {
+			t.Error(r.URL.Path)
+		}
+		_, _ = w.Write([]byte(`{"id":1432009,"title":"Documentary"}`))
+	}))
+	defer server.Close()
+	if _, err := NewClient().Detail(context.Background(), Config{APIKey: "secret", BaseURL: server.URL, Timeout: time.Second}, "movie", 980477); err == nil {
+		t.Fatal("accepted unrelated detail")
+	}
+}

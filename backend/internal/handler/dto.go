@@ -88,13 +88,14 @@ func (r targetRequest) command() service.SaveTargetCommand {
 }
 
 type previewSearchRequest struct {
+	Manual      bool   `json:"manual"`
 	CandidateID uint   `json:"candidate_id" binding:"required"`
 	Title       string `json:"title" binding:"max=500"`
 	Year        int    `json:"year" binding:"omitempty,min=1870,max=2200"`
 }
 
 func (r previewSearchRequest) command() service.SearchPreviewCommand {
-	return service.SearchPreviewCommand{CandidateID: r.CandidateID, Title: r.Title, Year: r.Year}
+	return service.SearchPreviewCommand{Unfiltered: r.Manual, CandidateID: r.CandidateID, Title: r.Title, Year: r.Year}
 }
 
 type createPreviewRequest struct {

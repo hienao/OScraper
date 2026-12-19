@@ -103,3 +103,15 @@ func TestContainedSeasonDirectorySemantics(t *testing.T) {
 		t.Fatalf("compound season directory did not inform episode parsing: %#v", parsed)
 	}
 }
+
+func TestMovieTMDBEqualsMarker(t *testing.T) {
+	info := ParseCandidate("哪吒之魔童闹海 (2025) {tmdbid=980477}", "movie.mkv", "movie")
+	if info.TMDBID == nil || *info.TMDBID != 980477 || info.Title != "哪吒之魔童闹海" || info.Year == nil || *info.Year != 2025 {
+		t.Fatalf("%+v", info)
+	}
+	for _, value := range []string{"{tmdbid=0}", "{tmdbid=abc}", "{tmdbid=-123}"} {
+		if ExtractTMDBID(value) != nil || !HasTMDBMarker(value) {
+			t.Fatal(value)
+		}
+	}
+}

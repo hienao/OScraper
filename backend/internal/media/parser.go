@@ -8,7 +8,7 @@ import (
 )
 
 var (
-	tmdbIDPattern                 = regexp.MustCompile(`(?i)\{tmdbid-(\d+)\}`)
+	tmdbIDPattern                 = regexp.MustCompile(`(?i)\{tmdbid\s*[-=]\s*([^{}/]*)\}`)
 	yearPattern                   = regexp.MustCompile(`(?i)^(.*?)[\s._\-\[(]+((?:19|20)\d{2})[\])]?(?:\D.*)?$`)
 	seasonEpisodePattern          = regexp.MustCompile(`(?i)(?:^|[\s._\-\[])S(\d{1,2})[\s._-]*E(\d{1,4})(?:\D|$)`)
 	xEpisodePattern               = regexp.MustCompile(`(?i)(?:^|\D)(\d{1,2})x(\d{1,4})(?:\D|$)`)
@@ -98,12 +98,14 @@ func ParseCandidate(candidateName, representativePath, libraryType string) Info 
 	return result
 }
 
+func HasTMDBMarker(value string) bool { return tmdbIDPattern.MatchString(value) }
+
 func ExtractTMDBID(value string) *int {
 	match := tmdbIDPattern.FindStringSubmatch(value)
 	if len(match) != 2 {
 		return nil
 	}
-	valueInt, err := strconv.Atoi(match[1])
+	valueInt, err := strconv.Atoi(strings.TrimSpace(match[1]))
 	if err != nil || valueInt <= 0 {
 		return nil
 	}

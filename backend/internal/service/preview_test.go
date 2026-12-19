@@ -15,8 +15,12 @@ import (
 )
 
 type stubTMDBCatalog struct {
-	results []tmdb.SearchResult
-	detail  *tmdb.Detail
+	results     []tmdb.SearchResult
+	detail      *tmdb.Detail
+	searches    int
+	kind        string
+	requestedID int
+	detailErr   error
 }
 
 type stubCandidateInspector struct {
@@ -29,10 +33,15 @@ func (s stubCandidateInspector) InspectCandidate(context.Context, uint, uint, bo
 }
 
 func (s *stubTMDBCatalog) Search(context.Context, tmdb.Config, string, string, int) ([]tmdb.SearchResult, error) {
+	s.searches++
 	return append([]tmdb.SearchResult(nil), s.results...), nil
 }
 
-func (s *stubTMDBCatalog) Detail(context.Context, tmdb.Config, string, int) (*tmdb.Detail, error) {
+func (s *stubTMDBCatalog) Detail(_ context.Context, _ tmdb.Config, kind string, id int) (*tmdb.Detail, error) {
+	s.kind, s.requestedID = kind, id
+	if s.detailErr != nil {
+		return nil, s.detailErr
+	}
 	copy := *s.detail
 	return &copy, nil
 }
@@ -88,7 +97,7 @@ func TestPreviewSearchPrioritizesExactYear(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(results) != 2 || results[0].ID != 2 {
+	if len(results) != 1 || results[0].ID != 2 {
 		t.Fatalf("exact year was not preferred: %#v", results)
 	}
 }
@@ -147,4 +156,60 @@ func TestCreatePreviewRejectsCandidateChangedAfterScan(t *testing.T) {
 	if !ok || serviceError.Code != "preview.stale" {
 		t.Fatalf("changed candidate did not reject preview creation: %#v", err)
 	}
+}
+
+func TestPreviewMatchingModes(t *testing.T) {
+	const title = "哪吒之魔童闹海"
+	provider := &stubTMDBCatalog{results: []tmdb.SearchResult{
+		{ID: 1432009, Title: "不破不立：哪吒之魔童闹海幕后纪录片", Year: 2025, VoteAverage: 9},
+		{ID: 980477, Title: title, Year: 2025},
+	}, detail: &tmdb.Detail{ID: 980477, Title: title, Year: 2025, MediaType: "movie"}}
+	svc, db := newPreviewTestService(t, provider)
+	ctx := context.Background()
+	cmd := SearchPreviewCommand{CandidateID: 1, Title: title, Year: 2025}
+	updatePath := func(name string) {
+		t.Helper()
+		if err := db.Model(&model.MediaCandidate{}).Where("id = ?", 1).Update("path", name).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(count, first int) {
+		t.Helper()
+		results, err := svc.Search(ctx, 1, cmd)
+		if err != nil || len(results) != count || results[0].ID != first {
+			t.Fatalf("got %+v, %v", results, err)
+		}
+	}
+	updatePath("/media/movie/哪吒之魔童闹海 (2025) {tmdbid=980477}")
+	check(1, 980477)
+	if provider.searches != 0 || provider.kind != "movie" || provider.requestedID != 980477 {
+		t.Fatal("expected direct movie lookup")
+	}
+	provider.detailErr = &tmdb.Error{Code: "tmdb.not_found", Message: "not found"}
+	if _, err := svc.Search(ctx, 1, cmd); err == nil || provider.searches != 0 {
+		t.Fatal("missing ID silently fell back to search")
+	}
+	cmd.Unfiltered = true
+	check(2, 1432009)
+	cmd.Unfiltered = false
+	updatePath("/media/movie/哪吒之魔童闹海 (2025) {tmdbid=0}")
+	if _, err := svc.Search(ctx, 1, cmd); err == nil {
+		t.Fatal("invalid marker ignored")
+	}
+	updatePath("/media/movie/哪吒之魔童闹海 (2025)")
+	check(1, 980477)
+	provider.results = append(provider.results, tmdb.SearchResult{ID: 3, OriginalTitle: title, Year: 2025, VoteAverage: 8})
+	check(2, 3)
+	if _, err := svc.Create(ctx, 1, 1, CreatePreviewCommand{CandidateID: 1, Title: title, Year: 2025}); err == nil {
+		t.Fatal("ambiguous matches require a choice")
+	} else if code, _ := errorCodeOf(err); code != "tmdb.ambiguous" {
+		t.Fatal(err)
+	}
+	cmd.Year = 2024
+	check(3, 1432009)
+	if err := db.Model(&model.MediaCandidate{}).Where("id = ?", 1).Update("year", nil).Error; err != nil {
+		t.Fatal(err)
+	}
+	cmd.Year = 0
+	check(3, 1432009)
 }
