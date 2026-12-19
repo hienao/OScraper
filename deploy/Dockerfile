@@ -16,7 +16,10 @@ RUN CGO_ENABLED=1 GOOS=linux go build -trimpath -ldflags="-s -w" -o oscraper .
 FROM alpine:3.22
 ENV APP_ENV=production TZ=UTC APP_DATA_DIR=/data APP_CACHE_DIR=/cache SERVER_PORT=8080 \
     PUID=1000 PGID=1000 UMASK=002
-RUN apk add --no-cache ca-certificates nginx shadow su-exec tzdata && \
+RUN apk add --no-cache ca-certificates ffmpeg nginx shadow su-exec tzdata && \
+    ffmpeg -v error -f lavfi -i color=s=64x64 -frames:v 1 -c:v mpeg4 -threads 1 /tmp/probe.mp4 && \
+    ffprobe -v error -protocol_whitelist fd -format_whitelist mov -show_entries stream=width -of csv=p=0 -i fd: < /tmp/probe.mp4 | grep -qx 64 && \
+    rm /tmp/probe.mp4 && \
     addgroup -S -g 1000 app && adduser -S -D -H -u 1000 -G app app && \
     mkdir -p /data/db /data/work/jobs /cache/logs/nginx /cache/logs/app /cache/tmp/client /cache/tmp/proxy /cache/tmp/fastcgi /cache/tmp/uwsgi /cache/tmp/scgi /media /run/nginx /var/lib/nginx/logs && \
     chown -R app:app /data /cache /media /run/nginx /var/lib/nginx

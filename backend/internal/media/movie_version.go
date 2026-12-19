@@ -8,6 +8,7 @@ import (
 )
 
 var (
+	movieLabelResolutionPattern   = regexp.MustCompile(`(?i)(?:^|[ ._\-\[(])(?:[0-9]+p|8k|4k|uhd)(?:$|[ ._\-\])])`)
 	movieVersionResolutionPattern = regexp.MustCompile(`(?i)(?:^|[ ._\-\[(])(4320p|2160p|1080p|720p|576p|480p|8k|4k|uhd)(?:$|[ ._\-\])])`)
 	movieVersionMultipartPattern  = regexp.MustCompile(`(?i)(?:^|[ ._\-\[(])(?:cd|disc|disk|part|pt)[ ._\-]*\d+(?:$|[ ._\-\])])`)
 	movieVersionTechnicalPattern  = regexp.MustCompile(`(?i)^(?:4320p|2160p|1080p|720p|576p|480p|8k|4k|uhd|hdr10\+?|hdr|dolby[ ._-]*vision|dv|bluray|blu-ray|web[ ._-]*dl|webrip|hdtv|remux|x26[45]|h26[45]|hevc|avc|aac|dts|flac|10bit)$`)
@@ -71,25 +72,8 @@ func InferMovieVersionLabel(name string) MovieVersionLabel {
 		parts = append(parts, value)
 	}
 
-	editions := []struct {
-		patterns []string
-		label    string
-	}{
-		{[]string{"director's cut", "directors cut", "director cut"}, "Director's Cut"},
-		{[]string{"extended cut", "extended edition", "extended"}, "Extended"},
-		{[]string{"theatrical cut", "theatrical edition", "theatrical"}, "Theatrical"},
-		{[]string{"unrated cut", "unrated"}, "Unrated"},
-		{[]string{"open matte", "open.matte", "open_matte"}, "Open Matte"},
-		{[]string{"criterion"}, "Criterion"},
-		{[]string{"imax"}, "IMAX"},
-	}
-	for _, edition := range editions {
-		for _, marker := range edition.patterns {
-			if strings.Contains(lower, marker) {
-				appendPart(edition.label)
-				break
-			}
-		}
+	for _, label := range movieEditions(lower) {
+		appendPart(label)
 	}
 	if match := movieVersionResolutionPattern.FindStringSubmatch(base); len(match) == 2 {
 		resolution := strings.ToLower(match[1])
@@ -145,4 +129,54 @@ func InferMovieVersionLabel(name string) MovieVersionLabel {
 		}
 	}
 	return MovieVersionLabel{}
+}
+
+func movieEditions(lower string) []string {
+	var parts []string
+	editions := []struct {
+		patterns []string
+		label    string
+	}{
+		{[]string{"director's cut", "directors cut", "director cut"}, "Director's Cut"},
+		{[]string{"extended cut", "extended edition", "extended"}, "Extended"},
+		{[]string{"theatrical cut", "theatrical edition", "theatrical"}, "Theatrical"},
+		{[]string{"unrated cut", "unrated"}, "Unrated"},
+		{[]string{"open matte", "open.matte", "open_matte"}, "Open Matte"},
+		{[]string{"criterion"}, "Criterion"},
+		{[]string{"imax"}, "IMAX"},
+	}
+	for _, edition := range editions {
+		for _, marker := range edition.patterns {
+			if strings.Contains(lower, marker) {
+				parts = append(parts, edition.label)
+				break
+			}
+		}
+	}
+
+	return parts
+}
+
+// MovieEdition retains named cuts even when stream data replaces technical filename tokens.
+func MovieEdition(name string) string {
+	base := strings.TrimSuffix(path.Base(name), path.Ext(name))
+	normalized := strings.NewReplacer(".", " ", "_", " ", "-", " ").Replace(strings.ToLower(base))
+	parts := movieEditions(normalized)
+	for _, marker := range []string{"导演剪辑版", "加长版", "院线版", "剧场版", "未分级版", "完整版", "公映版", "修复版", "特别版", "终极版"} {
+		if strings.Contains(base, marker) {
+			parts = append(parts, marker)
+		}
+	}
+	if i := strings.LastIndex(base, " - "); len(parts) == 0 && i >= 0 {
+		// Keep a custom edition before the first technical tag. Previously generated
+		// labels start with the resolution, so rescanning does not duplicate tokens.
+		suffix := strings.TrimSpace(base[i+3:])
+		if loc := movieLabelResolutionPattern.FindStringIndex(suffix); loc != nil {
+			suffix = strings.TrimSpace(suffix[:loc[0]])
+		}
+		if suffix != "" && !movieVersionTechnicalPattern.MatchString(suffix) {
+			return suffix
+		}
+	}
+	return strings.Join(parts, " ")
 }
