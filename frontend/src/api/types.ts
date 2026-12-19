@@ -156,7 +156,7 @@ export interface ScanRun {
 
 export type BatchRunStatus = 'pending' | 'running' | 'succeeded' | 'failed' | 'canceled'
 export type BatchItemStatus = 'pending' | 'submitted' | 'skipped' | 'failed'
-export type BatchSkipReason = 'no_match' | 'multiple_matches' | 'plan_conflicts' | 'stale' | 'already_active' | 'canceled'
+export type BatchSkipReason = 'no_match' | 'multiple_matches' | 'plan_conflicts' | 'stale' | 'already_active' | 'canceled' | 'rate_limited'
 
 export interface ScrapeBatchItem {
   id: number

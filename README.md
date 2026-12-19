@@ -2,7 +2,7 @@
 
 English · [简体中文](README.zh-CN.md)
 
-OScraper is a self-hosted media scraping workspace for OpenList and local media directories. It scans movies, TV shows, and anime on demand, matches them with TMDB, shows every planned change before execution, and then safely organizes media files and writes compatible metadata.
+OScraper is a self-hosted media scraping workspace for OpenList and local media directories. It scans movies, TV shows, and anime on demand, matches them with TMDB, supports individual previews and confirmed batch submissions, and then safely organizes media files and writes compatible metadata.
 
 OScraper is designed for people who want a controlled, auditable alternative to unattended bulk renaming. Nothing is changed during scanning or preview, and an execution stops instead of overwriting conflicting media.
 
@@ -28,7 +28,7 @@ Connect storage → Create a constrained target → Scan candidates
        → Execute and monitor the persistent job
 ```
 
-Scanning and preview are read-only. Media renames and metadata writes begin only after you explicitly confirm a valid plan.
+Scanning and preview are read-only. Confirm an individual plan or authorize automatic submission with **Scrape all**.
 
 ## Requirements
 
@@ -161,6 +161,12 @@ The first login uses the one-time credentials `admin/admin`. OScraper immediatel
 6. Confirm execution only when every rename and generated artifact is correct, then monitor progress under **Jobs**.
 
 For a first real run, use a small, recoverable copy of your library rather than the main media collection.
+
+### Scrape all
+
+Check the scan number and media count before confirming. The batch uses that scan even if another tab scans again. Already scraped media is excluded unless you opt in. A saved TMDB ID or a single search result with a valid plan can trigger automatic submission, including enabled renames, without further confirmation. Ambiguous matches and blocked plans are skipped.
+
+After refreshing or closing the dialog, select **Scan media** on the same target to reopen its queued or running batch. With no active batch, this starts a new scan. **Stop** skips the remaining media. Submitted jobs keep running under **Jobs**. Repeated TMDB rate limits stop the batch automatically and mark remaining items as skipped due to rate limiting. Rescan after jobs finish to refresh media status.
 
 ## Storage and permissions
 

@@ -86,7 +86,7 @@ export function TargetsPage() {
   const [scanResult, setScanResult] = useState<ScanRun | null>(null)
   const [scrapeFilter, setScrapeFilter] = useState<'all' | 'scraped' | 'unscraped'>('unscraped')
   const [batch, setBatch] = useState<ScrapeBatchRun | null>(null)
-  const [batchConfirmOpen, setBatchConfirmOpen] = useState(false)
+  const [confirmedScan, setConfirmedScan] = useState<ScanRun | null>(null)
   const [includeScraped, setIncludeScraped] = useState(false)
   const [matchCandidate, setMatchCandidate] = useState<MediaCandidate | null>(null)
   const [searchTitle, setSearchTitle] = useState('')
@@ -105,33 +105,51 @@ export function TargetsPage() {
     onError: (error) => setNotice({ variant: 'error', text: errorMessage(error, t('targets.deleteError')) }),
   })
   const scan = useMutation({
-    mutationFn: (target: ScrapeTarget) => targetApi.scan(target.id),
-    onSuccess: (result) => setScanResult(result),
+    mutationFn: async (target: ScrapeTarget) => {
+      const active = await targetApi.activeBatch(target.id)
+      return active ? { active, result: null } : { active: null, result: await targetApi.scan(target.id) }
+    },
+    onSuccess: async ({ active, result }) => {
+      if (active) {
+        const queryKey = ['target-batch', active.target_id, active.id]
+        await queryClient.cancelQueries({ queryKey })
+        queryClient.setQueryData(queryKey, active)
+      }
+      setBatch(active)
+      setScanResult(result)
+      if (active?.include_scraped) setScrapeFilter('all')
+    },
     onError: (error) => setNotice({ variant: 'error', text: errorMessage(error, t('targets.scanError')) }),
   })
+  const scanId = scanResult?.id ?? batch?.scan_id
   const scanStatus = useQuery({
-    queryKey: ['target-scan', scanTarget?.id, scanResult?.id],
-    queryFn: () => targetApi.scanResult(scanTarget!.id, scanResult!.id),
-    enabled: Boolean(scanTarget && scanResult?.id && (scanResult.status === 'pending' || scanResult.status === 'running')),
+    queryKey: ['target-scan', scanTarget?.id, scanId],
+    queryFn: () => targetApi.scanResult(scanTarget!.id, scanId!),
+    enabled: Boolean(scanTarget && scanId && (!scanResult || scanResult.status === 'pending' || scanResult.status === 'running')),
     refetchInterval: (query) => {
       const status = query.state.data?.status ?? scanResult?.status
       return status === 'pending' || status === 'running' ? 1000 : false
     },
   })
   const startBatch = useMutation({
-    mutationFn: ({ target, includeScraped: scraped }: { target: ScrapeTarget; includeScraped: boolean }) => targetApi.startBatch(target.id, { include_scraped: scraped }),
+    mutationFn: (input: { targetId: number; scanId: number; includeScraped: boolean }) => targetApi.startBatch(input.targetId, { scan_id: input.scanId, include_scraped: input.includeScraped }),
     onSuccess: (result) => setBatch(result),
     onError: (error) => setNotice({ variant: 'error', text: errorMessage(error, t('targets.batchError')) }),
   })
   const cancelBatch = useMutation({
     mutationFn: (value: ScrapeBatchRun) => targetApi.cancelBatch(value.target_id, value.id),
-    onSuccess: (result) => setBatch(result),
+    onSuccess: async (result) => {
+      const queryKey = ['target-batch', result.target_id, result.id]
+      await queryClient.cancelQueries({ queryKey })
+      queryClient.setQueryData(queryKey, result)
+      setBatch(result)
+    },
     onError: (error) => setNotice({ variant: 'error', text: errorMessage(error, t('targets.batchCancelError')) }),
   })
   const batchStatus = useQuery({
     queryKey: ['target-batch', scanTarget?.id, batch?.id],
     queryFn: () => targetApi.batchResult(scanTarget!.id, batch!.id),
-    enabled: Boolean(scanTarget && batch?.id && (batch.status === 'pending' || batch.status === 'running')),
+    enabled: Boolean(!cancelBatch.isPending && scanTarget && batch?.id && (batch.status === 'pending' || batch.status === 'running')),
     refetchInterval: (query) => {
       const status = query.state.data?.status ?? batch?.status
       return status === 'pending' || status === 'running' ? 1000 : false
@@ -198,6 +216,7 @@ export function TargetsPage() {
     setScanTarget(target)
     setScanResult(null)
     setScrapeFilter('unscraped')
+    setConfirmedScan(null)
     setBatch(null)
     scan.mutate(target)
   }
@@ -292,11 +311,12 @@ export function TargetsPage() {
   const currentScan = scanStatus.data ?? scanResult
   const scanActive = scan.isPending || currentScan?.status === 'pending' || currentScan?.status === 'running'
   const visibleCandidates = currentScan?.candidates?.filter((candidate) => scrapeFilter === 'all' || (scrapeFilter === 'scraped' ? candidate.scraped : !candidate.scraped)) ?? []
-  const currentBatch = batchStatus.data ?? batch
+  const currentBatch = batch?.status === 'pending' || batch?.status === 'running' ? batchStatus.data ?? batch : batch
+  const closeDisabled = scanActive || startBatch.isPending || cancelBatch.isPending
   const batchActive = currentBatch?.status === 'pending' || currentBatch?.status === 'running'
   const batchItemByCandidate = new Map((currentBatch?.items ?? []).map((item) => [item.candidate_id, item]))
-  const candidateCount = currentScan?.candidates?.length ?? 0
-  const unscrapedCount = currentScan?.candidates?.filter((candidate) => !candidate.scraped).length ?? 0
+  const candidateCount = confirmedScan?.candidates?.length ?? 0
+  const unscrapedCount = confirmedScan?.candidates?.filter((candidate) => !candidate.scraped).length ?? 0
   const batchTotal = includeScraped ? candidateCount : unscrapedCount
   const batchDoneCount = currentBatch ? currentBatch.submitted_count + currentBatch.skipped_count + currentBatch.failed_count : 0
 
@@ -386,11 +406,23 @@ export function TargetsPage() {
             </div>
       </AppDialog>}
 
-      {scanTarget && <AppDialog open onOpenChange={(open) => { if (!open && !scanActive && !batchActive) setScanTarget(null) }} width="lg" closeLabel={t('common.close')} closeDisabled={scanActive || batchActive} title={`${t('targets.scanTitle')} · ${scanTarget.name}`} description={t('targets.scanDescription')} footer={currentScan && !scanActive ? <Button onClick={() => setScanTarget(null)}>{t('common.close')}</Button> : undefined}>
+      {scanTarget && <AppDialog open onOpenChange={(open) => { if (!open && !closeDisabled) setScanTarget(null) }} width="lg" closeLabel={t('common.close')} closeDisabled={closeDisabled} title={`${t('targets.scanTitle')} · ${scanTarget.name}`} description={t('targets.scanDescription')} footer={!closeDisabled ? <Button onClick={() => setScanTarget(null)}>{t('common.close')}</Button> : undefined}>
             {scanActive && <div className="grid min-h-48 place-items-center"><div className="text-center"><Refresh className="mx-auto animate-spin text-emerald-600" size={28} /><p className="mt-3 text-sm text-neutral-500">{t('targets.scanningDescription')}</p></div></div>}
             {scan.isError && <div className="mt-5"><Message variant="error">{errorMessage(scan.error, t('targets.scanError'))}</Message></div>}
             {scanStatus.isError && <div className="mt-5"><Message variant="error">{errorMessage(scanStatus.error, t('targets.scanError'))}</Message></div>}
             {currentScan?.status === 'failed' && <div className="mt-5"><Message variant="error">{currentScan.error_code ? t(`errors.codes.${currentScan.error_code}`, { defaultValue: currentScan.error_message || t('targets.scanError') }) : currentScan.error_message || t('targets.scanError')}</Message></div>}
+            {currentBatch && batchActive && <div className="mt-4 rounded-xl border border-neutral-200 p-4 dark:border-neutral-800">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-sm font-medium">{t('targets.batchRunning', { done: batchDoneCount, total: currentBatch.total_count })}</p>
+                <div className="flex min-w-0 flex-wrap items-center gap-3"><p className="text-xs text-neutral-500">{t('targets.batchProgress', { submitted: currentBatch.submitted_count, skipped: currentBatch.skipped_count, failed: currentBatch.failed_count })}</p><Button size="sm" className="max-sm:min-h-11" variant="outline" disabled={cancelBatch.isPending} onClick={() => cancelBatch.mutate(currentBatch)}>{t('targets.batchStop')}</Button></div>
+              </div>
+              <p className="mt-2 text-xs text-neutral-500">{t('targets.batchRemaining', { remaining: Math.max(0, currentBatch.total_count - batchDoneCount) })}</p>
+              <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-neutral-100 dark:bg-neutral-900"><div className="h-full rounded-full bg-emerald-600 transition-all" style={{ width: `${currentBatch.total_count > 0 ? Math.round((batchDoneCount / currentBatch.total_count) * 100) : 0}%` }} /></div>
+            </div>}
+            {currentBatch && !batchActive && <Message variant={currentBatch.status === 'succeeded' ? 'success' : currentBatch.status === 'canceled' ? 'warning' : 'error'}>
+              <span className="block font-medium">{t('targets.batchProgress', { submitted: currentBatch.submitted_count, skipped: currentBatch.skipped_count, failed: currentBatch.failed_count })}</span>
+              <span className="mt-1 block text-xs text-neutral-600 dark:text-neutral-300">{currentBatch.status === 'canceled' ? t('targets.batchStopped') : currentBatch.error_code === 'batch.rate_limited' ? t('targets.batchLimited') : currentBatch.error_message} {t('targets.batchDoneNote')}</span>
+            </Message>}
             {currentScan?.status === 'succeeded' && <>
               <div className="mt-5 grid gap-3 sm:grid-cols-3">
                 <div className="rounded-xl bg-neutral-50 p-4 dark:bg-neutral-900"><p className="text-xs text-neutral-500">{t('targets.candidates')}</p><p className="mt-1 text-2xl font-bold">{currentScan.candidate_count}</p></div>
@@ -399,20 +431,10 @@ export function TargetsPage() {
               </div>
               {currentScan.candidates?.length === 0 && <p className="py-12 text-center text-sm text-neutral-500">{t('targets.noCandidates')}</p>}
               {(currentScan.candidates?.length ?? 0) > 0 && <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
-                <Button size="sm" className="gap-2" disabled={startBatch.isPending || batchActive} onClick={() => { setIncludeScraped(false); setBatchConfirmOpen(true) }}><Movie size={15} />{t('targets.scrapeAll')}</Button>
+                <Button size="sm" className="gap-2" disabled={startBatch.isPending || batchActive} onClick={() => { setIncludeScraped(false); setConfirmedScan(currentScan) }}><Movie size={15} />{t('targets.scrapeAll')}</Button>
                 <div className="w-full sm:w-48"><AppSelect value={scrapeFilter} onValueChange={(value) => setScrapeFilter(value as typeof scrapeFilter)} ariaLabel={t('targets.scrapeFilter')} options={[{ value: 'all', label: t('targets.allScrapeStates') }, { value: 'scraped', label: t('targets.onlyScraped') }, { value: 'unscraped', label: t('targets.onlyUnscraped') }]} /></div>
               </div>}
-              {currentBatch && batchActive && <div className="mt-4 rounded-xl border border-neutral-200 p-4 dark:border-neutral-800">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <p className="text-sm font-medium">{t('targets.batchRunning', { done: batchDoneCount, total: currentBatch.total_count })}</p>
-                  <div className="flex items-center gap-3"><p className="text-xs text-neutral-500">{t('targets.batchProgress', { submitted: currentBatch.submitted_count, skipped: currentBatch.skipped_count, failed: currentBatch.failed_count })}</p><Button size="sm" variant="outline" disabled={cancelBatch.isPending} onClick={() => cancelBatch.mutate(currentBatch)}>{t('targets.batchStop')}</Button></div>
-                </div>
-                <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-neutral-100 dark:bg-neutral-900"><div className="h-full rounded-full bg-emerald-600 transition-all" style={{ width: `${currentBatch.total_count > 0 ? Math.round((batchDoneCount / currentBatch.total_count) * 100) : 0}%` }} /></div>
-              </div>}
-              {currentBatch && !batchActive && <Message variant={currentBatch.status === 'succeeded' ? 'success' : currentBatch.status === 'canceled' ? 'warning' : 'error'}>
-                <span className="block font-medium">{t('targets.batchProgress', { submitted: currentBatch.submitted_count, skipped: currentBatch.skipped_count, failed: currentBatch.failed_count })}</span>
-                <span className="mt-1 block text-xs text-neutral-600 dark:text-neutral-300">{currentBatch.error_message || t('targets.batchDoneNote')}</span>
-              </Message>}
+
               {(currentScan.candidates?.length ?? 0) > 0 && visibleCandidates.length === 0 && <p className="py-12 text-center text-sm text-neutral-500">{t('targets.noFilteredCandidates')}</p>}
               <div className="mt-4 max-h-[55vh] space-y-3 overflow-y-auto pr-1">
                 {visibleCandidates.map((candidate) => <article key={candidate.id || candidate.path} className="rounded-xl border border-neutral-200 p-4 dark:border-neutral-800">
@@ -424,7 +446,7 @@ export function TargetsPage() {
             </>}
       </AppDialog>}
 
-      {batchConfirmOpen && scanTarget && <AppDialog open onOpenChange={setBatchConfirmOpen} width="sm" closeLabel={t('common.cancel')} title={t('targets.batchConfirmTitle')} description={t('targets.scanTitle')} footer={<><Button type="button" variant="ghost" onClick={() => setBatchConfirmOpen(false)}>{t('common.cancel')}</Button><Button className="gap-2" disabled={startBatch.isPending || batchTotal === 0} onClick={() => { setBatchConfirmOpen(false); startBatch.mutate({ target: scanTarget, includeScraped }) }}>{startBatch.isPending ? t('targets.submittingJob') : <><Check size={16} />{t('targets.batchStart')}</>}</Button></>}>
+      {confirmedScan && scanTarget && <AppDialog open onOpenChange={(open) => { if (!open) setConfirmedScan(null) }} width="sm" closeLabel={t('common.cancel')} title={t('targets.batchConfirmTitle')} description={`${t('targets.scanTitle')} #${confirmedScan.id}`} footer={<><Button type="button" variant="ghost" onClick={() => setConfirmedScan(null)}>{t('common.cancel')}</Button><Button className="gap-2" disabled={startBatch.isPending || batchTotal === 0} onClick={() => { setConfirmedScan(null); startBatch.mutate({ targetId: scanTarget.id, scanId: confirmedScan.id, includeScraped }) }}>{startBatch.isPending ? t('targets.submittingJob') : <><Check size={16} />{t('targets.batchStart')}</>}</Button></>}>
         <p className="text-sm leading-6 text-neutral-700 dark:text-neutral-300">{t('targets.batchConfirmDescription', { total: batchTotal })}</p>
         {candidateCount > 0 && unscrapedCount < candidateCount && <CheckboxField checked={includeScraped} onCheckedChange={setIncludeScraped} label={t('targets.batchIncludeScraped')} />}
       </AppDialog>}

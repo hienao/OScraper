@@ -81,6 +81,8 @@ docker compose start app
 - `preview.stale`：OpenList 目录在扫描/预览后变化，重新扫描。
 - `job.target_exists`：目标路径已被占用；人工检查后重新规划，应用不会覆盖媒体。
 - `job.interrupted`：进程退出导致；确认 OpenList 当前状态后从作业页重试。
+- 全部刮削：通过 `GET /api/scrape-targets/:id/batches/active` 查询目标的排队中或运行中批次，无活动批次时 `data` 为 `null`。创建批次时传入确认的 `scan_id`。刷新后在同一目标点击“扫描媒体”可恢复进度并停止。停止仅跳过尚未提交的媒体，已提交作业继续执行。
+- `batch.rate_limited`：连续 5 项重试后仍被 TMDB 限流，批次失败，剩余项以 `rate_limited` 计入跳过。手动停止的批次和对应跳过原因均为 `canceled`。待限流解除且已提交作业执行完毕后重新扫描。
 - `job.queue_full`：等待现有作业结束，或在评估 OpenList 限流后提高队列；提高 Worker 不会绕过单连接串行保护。
 - `scan.queue_full`：等待现有目录扫描结束，或调整独立的 `SCAN_QUEUE_SIZE`；扫描任务已持久化，进程重启后会继续处理未完成任务。
 - `job.invalid_image_type` / `job.image_too_large`：检查 TMDB 图片代理响应和 `MAX_IMAGE_BYTES`。

@@ -41,6 +41,15 @@ func (r *BatchRepository) Items(batchID uint) ([]model.ScrapeBatchItem, error) {
 	return items, err
 }
 
+func (r *BatchRepository) ActiveBatch(targetID uint) (*model.ScrapeBatchRun, error) {
+	var batch model.ScrapeBatchRun
+	result := r.db.Where("target_id = ? AND status IN ?", targetID, []string{"pending", "running"}).Order("id DESC").Limit(1).Find(&batch)
+	if result.RowsAffected == 0 || result.Error != nil {
+		return nil, result.Error
+	}
+	return &batch, nil
+}
+
 func (r *BatchRepository) ActiveBatchCount(targetID uint) (int64, error) {
 	var count int64
 	err := r.db.Model(&model.ScrapeBatchRun{}).Where("target_id = ? AND status IN ?", targetID, []string{"pending", "running"}).Count(&count).Error
@@ -76,7 +85,7 @@ func (r *BatchRepository) CompleteBatch(id uint, status, errorCode, errorMessage
 }
 
 func (r *BatchRepository) CancelBatch(id uint) (bool, error) {
-	result := r.db.Model(&model.ScrapeBatchRun{}).Where("id = ? AND status IN ?", id, []string{"pending", "running"}).Update("status", "canceled")
+	result := r.db.Model(&model.ScrapeBatchRun{}).Where("id = ? AND status IN ?", id, []string{"pending", "running"}).Updates(map[string]any{"status": "canceled", "completed_at": time.Now().UTC()})
 	return result.RowsAffected == 1, result.Error
 }
 

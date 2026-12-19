@@ -108,6 +108,7 @@ func New(cfg *config.Config, db *gorm.DB, logManager *logging.Manager, dependenc
 			targets.GET("/:id/previews/:previewId", previewHandler.Get)
 			targets.POST("/:id/jobs", jobHandler.Submit)
 			targets.POST("/:id/batches", batchHandler.Create)
+			targets.GET("/:id/batches/active", batchHandler.Active)
 			targets.GET("/:id/batches/:batchId", batchHandler.Get)
 			targets.POST("/:id/batches/:batchId/cancel", batchHandler.Cancel)
 		}
