@@ -7,6 +7,8 @@ import (
 	"strings"
 )
 
+var bareEpisodePattern = regexp.MustCompile(`^[0-9]{1,2}$`)
+
 var (
 	tmdbIDPattern                 = regexp.MustCompile(`(?i)\{tmdbid\s*[-=]\s*([^{}/]*)\}`)
 	yearPattern                   = regexp.MustCompile(`(?i)^(.*?)[\s._\-\[(]+((?:19|20)\d{2})[\])]?(?:\D.*)?$`)
@@ -48,6 +50,38 @@ type SeasonDirectoryResult struct {
 func IsVideoFile(name string) bool {
 	_, ok := videoExtensions[strings.ToLower(path.Ext(strings.TrimSpace(name)))]
 	return ok
+}
+
+// InferSingleSeasonEpisodes recognizes a complete, gap-free set of bare
+// numeric filenames. The caller must independently establish that the show is
+// a single-season series before applying the returned episode numbers.
+func InferSingleSeasonEpisodes(names []string) (map[string]int, bool) {
+	if len(names) < 2 {
+		return nil, false
+	}
+	result := make(map[string]int, len(names))
+	seen := make(map[int]struct{}, len(names))
+	for _, name := range names {
+		base := strings.TrimSuffix(path.Base(name), path.Ext(name))
+		if !bareEpisodePattern.MatchString(base) {
+			return nil, false
+		}
+		number, err := strconv.Atoi(base)
+		if err != nil || number < 1 || number > len(names) {
+			return nil, false
+		}
+		if _, exists := seen[number]; exists {
+			return nil, false
+		}
+		seen[number] = struct{}{}
+		result[name] = number
+	}
+	for number := 1; number <= len(names); number++ {
+		if _, exists := seen[number]; !exists {
+			return nil, false
+		}
+	}
+	return result, true
 }
 
 // ParseCandidate ports the task-oriented parsing rules used by ostrm. The
