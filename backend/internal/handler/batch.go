@@ -30,6 +30,19 @@ func (h *BatchHandler) Create(c *gin.Context) {
 	response.Accepted(c, batch)
 }
 
+func (h *BatchHandler) Active(c *gin.Context) {
+	id, ok := targetID(c)
+	if !ok {
+		return
+	}
+	batch, err := h.service.ActiveBatch(id)
+	if err != nil {
+		respondError(c, err)
+		return
+	}
+	response.Success(c, batch)
+}
+
 func (h *BatchHandler) Get(c *gin.Context) {
 	targetIDValue, ok := targetID(c)
 	if !ok {

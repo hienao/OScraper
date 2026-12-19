@@ -197,6 +197,10 @@ func TestAuthenticatedConnectionTargetAndScanFlow(t *testing.T) {
 	if len(artifacts) != 2 || !strings.Contains(artifacts[0].(map[string]any)["content"].(string), "<movie>") {
 		t.Fatalf("metadata artifacts were not included in the immutable preview: %s", previewBody)
 	}
+	activeBody := requestJSON(t, server.URL, http.MethodGet, fmt.Sprintf("/api/scrape-targets/%d/batches/active", targetID), token, nil, http.StatusOK)
+	if !strings.Contains(string(activeBody), `"data":null`) {
+		t.Fatalf("expected no active batch: %s", activeBody)
+	}
 	batchBody := requestJSON(t, server.URL, http.MethodPost, fmt.Sprintf("/api/scrape-targets/%d/batches", targetID), token, map[string]any{}, http.StatusAccepted)
 	batch := responseData(t, batchBody)
 	batchID := uint(batch["id"].(float64))

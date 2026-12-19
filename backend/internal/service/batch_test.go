@@ -22,7 +22,8 @@ type stubBatchPreviewer struct {
 	preview            *PreviewResponse
 	previewByCandidate map[uint]*PreviewResponse
 	createErr          error
-	createDelay        time.Duration
+	createStarted      chan struct{}
+	createRelease      chan struct{}
 	searches           []SearchPreviewCommand
 }
 
@@ -35,11 +36,12 @@ func (s *stubBatchPreviewer) Search(_ context.Context, _ uint, request SearchPre
 }
 
 func (s *stubBatchPreviewer) Create(ctx context.Context, _ uint, _ uint, request CreatePreviewCommand) (*PreviewResponse, error) {
-	if s.createDelay > 0 {
+	if s.createStarted != nil {
+		close(s.createStarted)
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
-		case <-time.After(s.createDelay):
+		case <-s.createRelease:
 		}
 	}
 	if s.createErr != nil {
@@ -378,6 +380,9 @@ func TestBatchScrapeRetriesRateLimitsThenTripsFuse(t *testing.T) {
 	if result.Status != "failed" || result.ErrorCode != "batch.rate_limited" {
 		t.Fatalf("expected rate-limit fuse, got: %#v", result.ScrapeBatchRun)
 	}
+	if result.SkippedCount != 1 || result.Items[5].SkipReason != "rate_limited" {
+		t.Fatalf("unexpected fuse result: %#v", result)
+	}
 	if result.FailedCount != batchRateLimitFuse {
 		t.Fatalf("unexpected failed count: %d", result.FailedCount)
 	}
@@ -389,8 +394,9 @@ func TestBatchScrapeCancelMarksPendingItems(t *testing.T) {
 			1: {{ID: 1, Title: "One"}}, 2: {{ID: 2, Title: "Two"}}, 3: {{ID: 3, Title: "Three"}},
 			4: {{ID: 4, Title: "Four"}}, 5: {{ID: 5, Title: "Five"}},
 		},
-		preview:     readyPreview(),
-		createDelay: 30 * time.Millisecond,
+		preview:       readyPreview(),
+		createStarted: make(chan struct{}), createRelease: make(chan struct{}),
+		createErr: errors.New("late preview failure"),
 	}
 	submitter := &stubBatchJobSubmitter{}
 	service, _ := newBatchTestService(t, previewer, submitter, []model.MediaCandidate{
@@ -404,35 +410,29 @@ func TestBatchScrapeCancelMarksPendingItems(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(10 * time.Millisecond)
-	if _, err := service.Cancel(1, batch.ID, 7); err != nil {
+	select {
+	case <-previewer.createStarted:
+	case <-time.After(2 * time.Second):
+		close(previewer.createRelease)
+		t.Fatal("preview did not start")
+	}
+	stopped, err := service.Cancel(1, batch.ID, 7)
+	close(previewer.createRelease)
+	service.wait.Wait()
+	if err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		result, err := service.GetBatch(1, batch.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		pending := 0
-		for _, item := range result.Items {
-			if item.Status == "pending" {
-				pending++
-			}
-		}
-		if result.Status == "canceled" && pending == 0 {
-			if result.SkippedCount+result.SubmittedCount != result.TotalCount {
-				t.Fatalf("canceled counters inconsistent: %#v", result.ScrapeBatchRun)
-			}
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("cancel did not settle items: %#v", result)
-		}
-		time.Sleep(5 * time.Millisecond)
+	result, err := service.GetBatch(1, batch.ID)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if len(submitter.jobs) > 1 {
-		t.Fatalf("cancel must stop new submissions quickly: %d", len(submitter.jobs))
+	if stopped.SkippedCount != stopped.TotalCount || result.Status != "canceled" || result.SkippedCount != result.TotalCount || result.FailedCount != 0 || len(submitter.jobs) != 0 {
+		t.Fatalf("unexpected cancel result: %#v then %#v", stopped, result)
+	}
+	for _, item := range result.Items {
+		if item.Status != "skipped" || item.SkipReason != "canceled" {
+			t.Fatalf("late preview overwrote cancellation: %#v", item)
+		}
 	}
 }
 
@@ -511,5 +511,33 @@ func TestBatchScrapeRequiresTMDBKey(t *testing.T) {
 	var serviceErr *Error
 	if !errors.As(err, &serviceErr) || serviceErr.Code != "tmdb.not_configured" {
 		t.Fatalf("expected tmdb.not_configured, got: %#v", err)
+	}
+}
+
+func TestBatchUsesConfirmedScanAndRestoresOnlyActiveTarget(t *testing.T) {
+	svc, db := newBatchTestService(t, &stubBatchPreviewer{}, &stubBatchJobSubmitter{}, []model.MediaCandidate{batchCandidate("/movies/One/One.mkv", "One")})
+	if err := db.Create(&model.ScanRun{TargetID: 1, Status: "succeeded"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	// Keep the batch queued until the cancellation checks are complete.
+	svc.workers <- struct{}{}
+	defer func() { <-svc.workers; svc.wait.Wait() }()
+	batch, err := svc.StartBatch(1, 7, BatchScrapeCommand{ScanID: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	active, err := svc.ActiveBatch(1)
+	if err != nil || active == nil || active.ID != batch.ID || active.ScanID != 1 || len(active.Items) != 1 {
+		t.Fatalf("active: %#v %v", active, err)
+	}
+	if other, err := svc.ActiveBatch(2); err != nil || other != nil {
+		t.Fatalf("other: %#v %v", other, err)
+	}
+	stopped, err := svc.Cancel(1, batch.ID, 7)
+	if err != nil || stopped.Items[0].SkipReason != "canceled" || stopped.CompletedAt == nil {
+		t.Fatalf("stopped: %#v %v", stopped, err)
+	}
+	if active, err := svc.ActiveBatch(1); err != nil || active != nil {
+		t.Fatalf("terminal: %#v %v", active, err)
 	}
 }

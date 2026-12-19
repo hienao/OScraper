@@ -37,7 +37,8 @@ export const targetApi = {
   scan: (id: number, refresh = true) => apiRequest<ScanRun>(`/api/scrape-targets/${id}/scans?refresh=${refresh}`, { method: 'POST' }),
   scanResult: (id: number, scanId: number) => apiRequest<ScanRun>(`/api/scrape-targets/${id}/scans/${scanId}`),
   candidates: (id: number, scanId?: number) => apiRequest<MediaCandidate[]>(`/api/scrape-targets/${id}/candidates${scanId ? `?scan_id=${scanId}` : ''}`),
-  startBatch: (id: number, body: { scan_id?: number; include_scraped?: boolean } = {}) => apiRequest<ScrapeBatchRun>(`/api/scrape-targets/${id}/batches`, { method: 'POST', body }),
+  activeBatch: (id: number) => apiRequest<ScrapeBatchRun | null>(`/api/scrape-targets/${id}/batches/active`),
+  startBatch: (id: number, body: { scan_id: number; include_scraped?: boolean }) => apiRequest<ScrapeBatchRun>(`/api/scrape-targets/${id}/batches`, { method: 'POST', body }),
   batchResult: (id: number, batchId: number) => apiRequest<ScrapeBatchRun>(`/api/scrape-targets/${id}/batches/${batchId}`),
   cancelBatch: (id: number, batchId: number) => apiRequest<ScrapeBatchRun>(`/api/scrape-targets/${id}/batches/${batchId}/cancel`, { method: 'POST' }),
 }

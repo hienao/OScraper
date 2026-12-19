@@ -71,6 +71,7 @@ type BatchScrapeService struct {
 	workers   chan struct{}
 	wait      sync.WaitGroup
 	submitMu  sync.Mutex
+	cancelMu  sync.RWMutex
 	startOnce sync.Once
 	startErr  error
 }
@@ -186,7 +187,22 @@ func (s *BatchScrapeService) StartBatch(targetID, actorID uint, command BatchScr
 	return s.batchResponse(batch.ID, targetID)
 }
 
+func (s *BatchScrapeService) ActiveBatch(targetID uint) (*BatchScrapeResponse, error) {
+	s.cancelMu.RLock()
+	defer s.cancelMu.RUnlock()
+	batch, err := s.batches.ActiveBatch(targetID)
+	if err != nil {
+		return nil, Internal("batch.lookup_failed", "Failed to load active scrape batch", err)
+	}
+	if batch == nil {
+		return nil, nil
+	}
+	return s.batchResponse(batch.ID, targetID)
+}
+
 func (s *BatchScrapeService) GetBatch(targetID, batchID uint) (*BatchScrapeResponse, error) {
+	s.cancelMu.RLock()
+	defer s.cancelMu.RUnlock()
 	if _, err := s.batches.FindBatch(batchID, targetID); err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, NotFound("batch.not_found", "Scrape batch not found")
@@ -199,6 +215,8 @@ func (s *BatchScrapeService) GetBatch(targetID, batchID uint) (*BatchScrapeRespo
 func (s *BatchScrapeService) Cancel(targetID, batchID, actorID uint) (*BatchScrapeResponse, error) {
 	s.submitMu.Lock()
 	defer s.submitMu.Unlock()
+	s.cancelMu.Lock()
+	defer s.cancelMu.Unlock()
 	batch, err := s.batches.FindBatch(batchID, targetID)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, NotFound("batch.not_found", "Scrape batch not found")
@@ -305,8 +323,7 @@ func (s *BatchScrapeService) runBatch(batchID, targetID uint) {
 		_ = s.batches.CompleteBatch(batchID, "failed", "batch.load_failed", "Failed to load the scrape batch items")
 		return
 	}
-	var submitted, skipped, failed int
-	rateLimitedInARow := 0
+	var progress batchProgress
 	for index := range items {
 		if current, lookupErr := s.batches.FindBatch(batchID, targetID); lookupErr == nil && current.Status != "running" && current.Status != "pending" {
 			_, _ = s.batches.SkipPendingItems(batchID, "canceled", "The batch was canceled")
@@ -325,34 +342,56 @@ func (s *BatchScrapeService) runBatch(batchID, targetID uint) {
 		}
 		item := items[index]
 		result := s.processItem(ctx, batch, &item)
-		item.Status, item.SkipReason, item.Detail, item.TMDBID, item.JobID = result.status, result.skipReason, result.detail, result.tmdbID, result.jobID
-		if err := s.batches.SaveItem(&item); err != nil {
-			logging.Error("batch", "failed to save batch item", logging.Fields{"batch_id": batchID, "item_id": item.ID, "error": err})
-		}
-		switch result.status {
-		case "submitted":
-			submitted++
-			rateLimitedInARow = 0
-		case "skipped":
-			skipped++
-			rateLimitedInARow = 0
-		default:
-			failed++
-			if result.rateLimited {
-				rateLimitedInARow++
-			} else {
-				rateLimitedInARow = 0
-			}
-		}
-		_ = s.batches.UpdateBatchProgress(batchID, submitted, skipped, failed)
-		if rateLimitedInARow >= batchRateLimitFuse {
-			_, _ = s.batches.SkipPendingItems(batchID, "canceled", "The batch stopped after repeated TMDB rate limits")
-			_ = s.batches.CompleteBatch(batchID, "failed", "batch.rate_limited", "The batch stopped after repeated TMDB rate limits")
+		if !s.recordResult(batch, &item, result, &progress) {
 			return
 		}
 	}
-	// The status guard inside CompleteBatch keeps a concurrently canceled batch canceled.
 	_ = s.batches.CompleteBatch(batchID, "succeeded", "", "")
+}
+
+type batchProgress struct{ submitted, skipped, failed, rateLimitedInARow int }
+
+func (s *BatchScrapeService) recordResult(batch *model.ScrapeBatchRun, item *model.ScrapeBatchItem, result batchItemResult, progress *batchProgress) bool {
+	s.cancelMu.RLock()
+	defer s.cancelMu.RUnlock()
+	batchID := batch.ID
+	current, err := s.batches.FindBatch(batchID, batch.TargetID)
+	if err != nil {
+		_ = s.batches.CompleteBatch(batchID, "failed", "batch.lookup_failed", "Failed to read scrape batch status")
+		return false
+	}
+	if current.Status != "running" {
+		return false
+	}
+	if result.status != "submitted" {
+		item.Status, item.SkipReason, item.Detail, item.TMDBID, item.JobID = result.status, result.skipReason, result.detail, result.tmdbID, result.jobID
+		if err := s.batches.SaveItem(item); err != nil {
+			logging.Error("batch", "failed to save batch item", logging.Fields{"batch_id": batchID, "item_id": item.ID, "error": err})
+		}
+	}
+	switch result.status {
+	case "submitted":
+		progress.submitted++
+		progress.rateLimitedInARow = 0
+	case "skipped":
+		progress.skipped++
+		progress.rateLimitedInARow = 0
+	default:
+		progress.failed++
+		if result.rateLimited {
+			progress.rateLimitedInARow++
+		} else {
+			progress.rateLimitedInARow = 0
+		}
+	}
+	_ = s.batches.UpdateBatchProgress(batchID, progress.submitted, progress.skipped, progress.failed)
+	if progress.rateLimitedInARow >= batchRateLimitFuse {
+		_, _ = s.batches.SkipPendingItems(batchID, "rate_limited", "The batch stopped after repeated TMDB rate limits")
+		s.recountProgress(batchID)
+		_ = s.batches.CompleteBatch(batchID, "failed", "batch.rate_limited", "The batch stopped after repeated TMDB rate limits")
+		return false
+	}
+	return true
 }
 
 func (s *BatchScrapeService) processItem(ctx context.Context, batch *model.ScrapeBatchRun, item *model.ScrapeBatchItem) batchItemResult {
@@ -436,7 +475,10 @@ func (s *BatchScrapeService) submitWithRetry(batch *model.ScrapeBatchRun, item *
 	command := SubmitJobCommand{PreviewID: preview.ID, RenameMedia: renameMedia, ConfirmDirectoryFingerprint: preview.Fingerprint}
 	idempotencyKey := fmt.Sprintf("batch-%d-%d", batch.ID, item.ID)
 	var queueDeadline time.Time
-	for {
+	// Persist an accepted job before Cancel can mark its item skipped.
+	submit := func() (*model.ScrapeJob, error) {
+		s.cancelMu.RLock()
+		defer s.cancelMu.RUnlock()
 		current, lookupErr := s.batches.FindBatch(batch.ID, batch.TargetID)
 		if lookupErr != nil {
 			return nil, lookupErr
@@ -449,7 +491,17 @@ func (s *BatchScrapeService) submitWithRetry(batch *model.ScrapeBatchRun, item *
 		}
 		job, err := s.jobs.Submit(batch.TargetID, batch.ActorID, command, idempotencyKey)
 		if err == nil {
-			return job, err
+			item.Status, item.JobID, item.TMDBID = "submitted", &job.ID, &preview.Match.ID
+			if saveErr := s.batches.SaveItem(item); saveErr != nil {
+				logging.Error("batch", "failed to save submitted item", logging.Fields{"item_id": item.ID, "error": saveErr})
+			}
+		}
+		return job, err
+	}
+	for {
+		job, err := submit()
+		if err == nil {
+			return job, nil
 		}
 		code, serviceError := errorCodeOf(err)
 		queueFull := serviceError && code == "job.queue_full"
