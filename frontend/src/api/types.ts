@@ -265,11 +265,22 @@ export interface RenameItem {
   asset_type: string
 }
 
+export interface MovieStreams {
+  width: number
+  height: number
+  dynamic_range: string
+  video_codec: string
+  audio: { codec: string; language: string }[]
+  duration_seconds: number
+}
+
 export interface MovieVersionPlan {
+  streams?: MovieStreams
+  probe_failed?: boolean
   source_path: string
   target_path: string
   label: string
-  label_source: 'explicit' | 'resolution' | 'derived' | 'user' | ''
+  label_source: 'explicit' | 'resolution' | 'derived' | 'probe' | 'user' | ''
 }
 
 export interface PreviewPlan {

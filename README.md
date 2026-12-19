@@ -162,6 +162,14 @@ The first login uses the one-time credentials `admin/admin`. OScraper immediatel
 
 For a first real run, use a small, recoverable copy of your library rather than the main media collection.
 
+### Local movie versions
+
+Place the versions directly in one movie folder under your local movie target. Scan and open the TMDB preview. For 2–8 main videos, the preview reads dimensions, available dynamic range, video codec, audio codecs and languages, and duration. Labels retain named cuts and start with resolution. Ties use the first distinguishing details, such as `1080p HDR10` and `1080p SDR`. Duration never determines the cut.
+
+Edit labels and apply them to refresh the preview. Missing or duplicate labels block execution. Enable media renaming and confirm execution to rename the videos and their matching subtitles and external audio. Confirmed batches use the same rules and skip conflicts. Scans and previews leave media untouched.
+
+The image includes ffprobe. For a standalone backend, put ffprobe with the `fd` protocol on PATH. Failed probes fall back to filename parsing. OpenList and single-version movies skip probing.
+
 ### Scrape all
 
 Check the scan number and media count before confirming. The batch uses that scan even if another tab scans again. Already scraped media is excluded unless you opt in. A saved TMDB ID or a single search result with a valid plan can trigger automatic submission, including enabled renames, without further confirmation. Ambiguous matches and blocked plans are skipped.

@@ -38,6 +38,7 @@ type PreviewService struct {
 	settings  *SettingService
 	provider  TMDBCatalog
 	inspector CandidateInspector
+	probe     *movieProbe
 }
 
 type CandidateInspector interface {
@@ -80,10 +81,12 @@ type EpisodeFilePlan struct {
 }
 
 type MovieVersionPlan struct {
-	SourcePath  string `json:"source_path"`
-	TargetPath  string `json:"target_path"`
-	Label       string `json:"label"`
-	LabelSource string `json:"label_source"`
+	Streams     *MovieStreams `json:"streams,omitempty"`
+	ProbeFailed bool          `json:"probe_failed,omitempty"`
+	SourcePath  string        `json:"source_path"`
+	TargetPath  string        `json:"target_path"`
+	Label       string        `json:"label"`
+	LabelSource string        `json:"label_source"`
 }
 
 type PreviewPlan struct {
@@ -131,6 +134,9 @@ func NewPreviewService(db *gorm.DB, settings *SettingService, provider TMDBCatal
 	}
 	if len(inspectors) > 0 {
 		previewService.inspector = inspectors[0]
+		if catalog, ok := inspectors[0].(*CatalogService); ok {
+			previewService.probe = newMovieProbe(catalog.local)
+		}
 	}
 	return previewService
 }
@@ -270,7 +276,8 @@ func (s *PreviewService) Create(ctx context.Context, targetID, actorID uint, req
 	if err != nil {
 		return nil, mapTMDBError(err)
 	}
-	plan := buildFullPreviewPlanWithVersionLabels(target, candidate, detail, entries, siblings, request.MovieVersionLabels)
+	streams := s.probe.inspect(ctx, target, candidate, entries)
+	plan := buildPreviewWithVersions(target, candidate, detail, entries, siblings, versionInputs{request.MovieVersionLabels, streams})
 	if candidate.Kind != "movie" {
 		if seasonProvider, ok := s.provider.(TMDBSeasonCatalog); ok {
 			if err := expandEpisodeArtifacts(ctx, seasonProvider, config, detail, &plan); err != nil {

@@ -25,6 +25,15 @@ func buildFullPreviewPlan(target *model.ScrapeTarget, candidate *model.MediaCand
 }
 
 func buildFullPreviewPlanWithVersionLabels(target *model.ScrapeTarget, candidate *model.MediaCandidate, detail *tmdb.Detail, entries, siblings []openlist.DirectoryEntry, versionLabels map[string]string) PreviewPlan {
+	return buildPreviewWithVersions(target, candidate, detail, entries, siblings, versionInputs{overrides: versionLabels})
+}
+
+type versionInputs struct {
+	overrides map[string]string
+	streams   map[string]*MovieStreams
+}
+
+func buildPreviewWithVersions(target *model.ScrapeTarget, candidate *model.MediaCandidate, detail *tmdb.Detail, entries, siblings []openlist.DirectoryEntry, versions versionInputs) PreviewPlan {
 	standardName := safeMediaName(detail.Title)
 	if detail.Year > 0 {
 		standardName += fmt.Sprintf(" (%d)", detail.Year)
@@ -69,7 +78,7 @@ func buildFullPreviewPlanWithVersionLabels(target *model.ScrapeTarget, candidate
 	}
 
 	if candidate.Kind == "movie" {
-		planner.planMovie(candidate, entries, siblings, standardName, finalRoot, target.RenameEnabled, versionLabels)
+		planner.planMovie(candidate, entries, siblings, standardName, finalRoot, target.RenameEnabled, versions)
 	} else {
 		planner.planSeries(candidate, entries, detail.Title, finalRoot, target.RenameEnabled)
 	}
@@ -105,7 +114,7 @@ func newRenamePlanner(plan *PreviewPlan, groups ...[]openlist.DirectoryEntry) *r
 	return planner
 }
 
-func (p *renamePlanner) planMovie(candidate *model.MediaCandidate, entries, siblings []openlist.DirectoryEntry, standardName, finalRoot string, rename bool, versionLabels map[string]string) {
+func (p *renamePlanner) planMovie(candidate *model.MediaCandidate, entries, siblings []openlist.DirectoryEntry, standardName, finalRoot string, rename bool, versions versionInputs) {
 	assets := entries
 	if media.IsVideoFile(path.Base(candidate.Path)) {
 		if candidate.VideoCount <= 1 {
@@ -146,6 +155,7 @@ func (p *renamePlanner) planMovie(candidate *model.MediaCandidate, entries, sibl
 	}
 	claimedAssets := map[string]struct{}{}
 	claimedLabels := map[string]string{}
+	labels := probedLabels(videos, versions.streams)
 	for _, video := range videos {
 		targetBase := standardName
 		label, labelSource := "", ""
@@ -153,7 +163,10 @@ func (p *renamePlanner) planMovie(candidate *model.MediaCandidate, entries, sibl
 		if multiVersion {
 			inferred := media.InferMovieVersionLabel(video.Name)
 			label, labelSource = inferred.Label, inferred.Source
-			if override, exists := versionLabels[video.Path]; exists {
+			if probed, ok := labels[video.Path]; ok {
+				label, labelSource = probed, "probe"
+			}
+			if override, exists := versions.overrides[video.Path]; exists {
 				label = safeVersionLabel(override)
 				labelSource = "user"
 			}
@@ -183,7 +196,10 @@ func (p *renamePlanner) planMovie(candidate *model.MediaCandidate, entries, sibl
 			if !labelValid {
 				targetVideo = ""
 			}
-			p.plan.MovieVersions = append(p.plan.MovieVersions, MovieVersionPlan{SourcePath: video.Path, TargetPath: targetVideo, Label: label, LabelSource: labelSource})
+			p.plan.MovieVersions = append(p.plan.MovieVersions, MovieVersionPlan{
+				SourcePath: video.Path, TargetPath: targetVideo, Label: label, LabelSource: labelSource,
+				Streams: versions.streams[video.Path], ProbeFailed: versions.streams != nil && versions.streams[video.Path] == nil,
+			})
 		}
 	}
 	if rename && media.IsVideoFile(path.Base(candidate.Path)) {
@@ -382,6 +398,9 @@ func containsNFO(entries []openlist.DirectoryEntry) bool {
 }
 
 func safeVersionLabel(value string) string {
+	if strings.Trim(value, " ._-\t\n\r") == "" {
+		return ""
+	}
 	value = safeMediaName(value)
 	value = strings.Join(strings.Fields(strings.NewReplacer(".", " ", "_", " ").Replace(value)), " ")
 	return strings.Trim(value, " -")

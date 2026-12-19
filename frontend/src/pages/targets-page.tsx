@@ -8,7 +8,7 @@ import { useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router-dom'
 import { connectionApi, jobApi, localStorageApi, previewApi, targetApi } from '@/api/services'
-import type { BatchItemStatus, DirectoryWarning, LibraryType, LocalStorageStatus, MediaCandidate, ScanRun, ScrapeBatchRun, ScrapePreview, ScrapeTarget, SourceType, TargetInput, TMDBSearchResult } from '@/api/types'
+import type { BatchItemStatus, DirectoryWarning, LibraryType, LocalStorageStatus, MediaCandidate, MovieStreams, ScanRun, ScrapeBatchRun, ScrapePreview, ScrapeTarget, SourceType, TargetInput, TMDBSearchResult } from '@/api/types'
 import { AppDialog } from '@/components/common/app-dialog'
 import { AppSelect } from '@/components/common/app-select'
 import { CheckboxField } from '@/components/common/checkbox-field'
@@ -19,6 +19,14 @@ import { errorMessage } from '@/lib/error-message'
 import { createIdempotencyKey } from '@/lib/idempotency-key'
 
 const emptyForm: TargetInput = { source_type: 'openlist', connection_id: 0, name: '', root_path: '/', library_type: 'movie', rename_enabled: false, enabled: true }
+
+function describeStreams(streams: MovieStreams) {
+  const { width, height, dynamic_range, video_codec, audio, duration_seconds: seconds } = streams
+  const twoDigits = (value: number) => String(value).padStart(2, '0')
+  const duration = seconds > 0 ? `${Math.floor(seconds / 3600)}:${twoDigits(Math.floor(seconds / 60) % 60)}:${twoDigits(seconds % 60)}` : ''
+  const tracks = audio.map(({ codec, language }) => [codec, language].filter(Boolean).join(' '))
+  return [`${width}×${height}`, dynamic_range, video_codec, ...tracks, duration].filter(Boolean).join(' · ')
+}
 
 function normalizeRemotePath(value: string) {
   return value.replace(/\/+$/, '') || '/'
@@ -495,7 +503,10 @@ export function TargetsPage() {
                 <div className="flex flex-wrap items-start justify-between gap-3"><div><h3 className="font-semibold">{t('targets.movieVersions')}</h3><p className="mt-1 text-xs text-neutral-500">{t('targets.movieVersionsDescription')}</p></div><Button size="sm" variant="outline" className="min-h-11 sm:min-h-9" disabled={createPreview.isPending} onClick={applyMovieVersionLabels}>{createPreview.isPending ? t('targets.applyingVersionLabels') : t('targets.applyVersionLabels')}</Button></div>
                 <div className="mt-4 grid gap-3">
                   {preview.plan.movie_versions.map((version, index) => <div key={version.source_path} className="grid min-w-0 gap-2 rounded-lg bg-neutral-50 p-3 dark:bg-neutral-900 sm:grid-cols-[minmax(0,1fr)_12rem] sm:items-center">
-                    <div className="min-w-0"><p className="break-all font-mono text-xs text-neutral-600 dark:text-neutral-400">{version.source_path}</p>{version.target_path && <p className="mt-1 break-all font-mono text-xs text-emerald-700 dark:text-emerald-300">→ {version.target_path}</p>}</div>
+                    <div className="min-w-0"><p className="break-all font-mono text-xs text-neutral-600 dark:text-neutral-400">{version.source_path}</p>
+                      {version.streams && <p className="mt-1 break-words text-xs text-neutral-700 dark:text-neutral-300"><span className="font-medium">{t('targets.streamInfo')}</span> · {describeStreams(version.streams)}</p>}
+                      {version.probe_failed && <p className="mt-1 text-xs text-amber-700 dark:text-amber-300">{t('targets.probeFailed')}</p>}
+                      {version.target_path && <p className="mt-1 break-all font-mono text-xs text-emerald-700 dark:text-emerald-300">→ {version.target_path}</p>}</div>
                     <div className="min-w-0"><label className="mb-1 block text-xs font-medium text-neutral-600 dark:text-neutral-300" htmlFor={`movie-version-${index}`}>{t('targets.versionLabel')}</label><Input id={`movie-version-${index}`} value={movieVersionLabels[version.source_path] ?? ''} onChange={(event) => setMovieVersionLabels((current) => ({ ...current, [version.source_path]: event.target.value }))} placeholder={t('targets.versionLabelPlaceholder')} /></div>
                   </div>)}
                 </div>

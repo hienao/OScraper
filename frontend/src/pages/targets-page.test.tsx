@@ -201,8 +201,8 @@ it('lets the user edit movie version labels and rebuild the preview', async () =
       read_only: true, ready: true, rename_allowed: true, organize_flat_movie: true, source_path: versionPaths[0], scrape_marker_path: '/media/Dune/.oscraper-scraped.v1', proposed_directory_name: 'Dune', proposed_directory_path: '/media/Dune',
       proposed_directory_creates: ['/media/Dune'], proposed_directory_renames: [], proposed_file_renames: [], generated_files: ['/media/Dune/movie.nfo'], artifacts: [], episode_files: [], skipped_episodes: [], warnings: [], conflicts: [],
       movie_versions: [
-        { source_path: versionPaths[0], target_path: '/media/Dune/Dune - 2160p.mkv', label: '2160p', label_source: 'resolution' },
-        { source_path: versionPaths[1], target_path: '/media/Dune/Dune - 1080p.mkv', label: '1080p', label_source: 'resolution' },
+        { source_path: versionPaths[0], target_path: '/media/Dune/Dune - 2160p.mkv', label: '2160p', label_source: 'probe', streams: { width: 3840, height: 1608, dynamic_range: 'Dolby Vision', video_codec: 'HEVC', audio: [{ codec: 'AAC', language: 'eng' }, { codec: 'DTS', language: 'zho' }], duration_seconds: 7012 } },
+        { source_path: versionPaths[1], target_path: '/media/Dune/Dune - 1080p.mkv', label: '1080p', label_source: 'resolution', probe_failed: true },
       ],
     },
   })
@@ -211,6 +211,8 @@ it('lets the user edit movie version labels and rebuild the preview', async () =
   fireEvent.click(await screen.findByRole('button', { name: '扫描媒体' }))
   fireEvent.click(await screen.findByRole('button', { name: 'TMDB 预览' }))
   const inputs = await screen.findAllByLabelText('版本标签')
+  expect(screen.getByText(/3840×1608 · Dolby Vision · HEVC · AAC eng · DTS zho · 1:56:52/)).toBeInTheDocument()
+  expect(screen.getByText(/无法读取媒体参数/)).toBeInTheDocument()
   fireEvent.change(inputs[0], { target: { value: '2160p Remux' } })
   fireEvent.click(screen.getByRole('button', { name: '应用标签' }))
 
