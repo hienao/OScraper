@@ -16,6 +16,22 @@ func TestTVUsesSeasonAndEpisodeMarkers(t *testing.T) {
 	}
 }
 
+func TestInferSingleSeasonEpisodes(t *testing.T) {
+	names := []string{"01.mp4", "02.mp4", "03.mp4", "04.mp4"}
+	inferred, ok := InferSingleSeasonEpisodes(names)
+	if !ok || inferred["01.mp4"] != 1 || inferred["04.mp4"] != 4 {
+		t.Fatalf("unexpected inferred episodes: %#v, %v", inferred, ok)
+	}
+	for _, invalid := range [][]string{
+		{"01.mp4"}, {"01.mp4", "03.mp4"}, {"01.mp4", "01.mkv"},
+		{"02.mp4", "03.mp4"}, {"01.mp4", "S01E02.mp4"},
+	} {
+		if _, ok := InferSingleSeasonEpisodes(invalid); ok {
+			t.Fatalf("invalid bare episode set accepted: %#v", invalid)
+		}
+	}
+}
+
 func TestAnimeSupportsAbsoluteEpisodes(t *testing.T) {
 	result := ParseCandidate("葬送的芙莉莲", "Season 01/[ANi] Sousou no Frieren - 05 [1080P].mkv", "anime")
 	if result.Season == nil || *result.Season != 1 || result.Episode == nil || *result.Episode != 5 {

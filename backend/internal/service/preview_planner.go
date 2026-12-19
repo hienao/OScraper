@@ -80,7 +80,7 @@ func buildPreviewWithVersions(target *model.ScrapeTarget, candidate *model.Media
 	if candidate.Kind == "movie" {
 		planner.planMovie(candidate, entries, siblings, standardName, finalRoot, target.RenameEnabled, versions)
 	} else {
-		planner.planSeries(candidate, entries, detail.Title, finalRoot, target.RenameEnabled)
+		planner.planSeries(candidate, entries, detail.Title, finalRoot, target.RenameEnabled, detail.NumberOfSeasons)
 	}
 	metadataDetail := *detail
 	if candidate.Kind == "movie" {
@@ -213,7 +213,7 @@ func (p *renamePlanner) planMovie(candidate *model.MediaCandidate, entries, sibl
 	}
 }
 
-func (p *renamePlanner) planSeries(candidate *model.MediaCandidate, entries []openlist.DirectoryEntry, title, finalRoot string, rename bool) {
+func (p *renamePlanner) planSeries(candidate *model.MediaCandidate, entries []openlist.DirectoryEntry, title, finalRoot string, rename bool, tmdbSeasons int) {
 	seasonDirectories := map[int]string{}
 	for _, entry := range entries {
 		if !entry.IsDir {
@@ -240,11 +240,44 @@ func (p *renamePlanner) planSeries(candidate *model.MediaCandidate, entries []op
 	}
 
 	videos := videoEntries(entries)
+	// Bare numeric files are accepted only as a complete 1..N set directly in
+	// the show directory and only when TMDB confirms the show has one season.
+	// This keeps multi-season, partial, and mixed naming layouts blocked.
+	implicitEpisodes := map[string]int{}
+	seasonDirectoryIsOne := false
+	if result := media.ParseSeasonDirectoryName(path.Base(candidate.Path)); result.Status == "matched" && result.Season != nil && *result.Season == 1 {
+		seasonDirectoryIsOne = true
+	}
+	if candidate.VideoCount >= 2 && candidate.Path != "" && candidate.Kind != "anime" && (tmdbSeasons == 1 || seasonDirectoryIsOne) && len(seasonDirectories) == 0 {
+		names := make([]string, 0, len(videos))
+		allAtRoot := true
+		for _, video := range videos {
+			if path.Dir(video.Path) != candidate.Path {
+				allAtRoot = false
+				break
+			}
+			names = append(names, video.Name)
+		}
+		if allAtRoot {
+			if inferred, ok := media.InferSingleSeasonEpisodes(names); ok {
+				for _, video := range videos {
+					implicitEpisodes[video.Path] = inferred[video.Name]
+				}
+				p.plan.Warnings = appendUnique(p.plan.Warnings, "implicit_season_one")
+			}
+		}
+	}
 	claimedAssets := map[string]struct{}{}
 	createdSeasons := map[int]struct{}{}
 	for _, video := range videos {
 		relative := strings.TrimPrefix(video.Path, strings.TrimRight(candidate.Path, "/")+"/")
 		info := media.ParseCandidate(path.Base(candidate.Path), relative, candidate.Kind)
+		if info.Season == nil && info.Episode == nil {
+			if episode, ok := implicitEpisodes[video.Path]; ok {
+				season := 1
+				info.Season, info.Episode = &season, &episode
+			}
+		}
 		if info.Season == nil || info.Episode == nil {
 			p.addConflict("episode_unrecognized", video.Path, "")
 			continue

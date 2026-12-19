@@ -30,6 +30,26 @@ func TestSeriesPlanRenamesSeasonEpisodesAndCompanions(t *testing.T) {
 	}
 }
 
+func TestSeriesPlanInfersCompleteBareNumericSingleSeason(t *testing.T) {
+	target := &model.ScrapeTarget{RootPath: "/tv", LibraryType: "tv", RenameEnabled: true}
+	candidate := &model.MediaCandidate{Path: "/tv/如此可爱的我们", Kind: "tv", VideoCount: 3}
+	entries := []openlist.DirectoryEntry{
+		{Name: "01.mp4", Path: "/tv/如此可爱的我们/01.mp4"},
+		{Name: "02.mp4", Path: "/tv/如此可爱的我们/02.mp4"},
+		{Name: "03.mp4", Path: "/tv/如此可爱的我们/03.mp4"},
+	}
+	plan := buildFullPreviewPlan(target, candidate, &tmdb.Detail{ID: 1, Title: "如此可爱的我们", Year: 2020, NumberOfSeasons: 1}, entries, nil)
+	if !plan.Ready || len(plan.Conflicts) != 0 || len(plan.EpisodeFiles) != 3 {
+		t.Fatalf("bare episodes were not inferred: %#v", plan)
+	}
+	if plan.EpisodeFiles[0].Season != 1 || plan.EpisodeFiles[0].Episode != 1 {
+		t.Fatalf("unexpected inferred episode: %#v", plan.EpisodeFiles[0])
+	}
+	if len(plan.ProposedFileRenames) != 3 || plan.ProposedFileRenames[0].TargetPath != "/tv/如此可爱的我们 (2020) {tmdbid-1}/Season 01/如此可爱的我们 - S01E01.mp4" {
+		t.Fatalf("unexpected rename plan: %#v", plan.ProposedFileRenames)
+	}
+}
+
 func TestSeriesPlanBlocksAmbiguousSeasonAndDuplicateEpisode(t *testing.T) {
 	target := &model.ScrapeTarget{RootPath: "/tv", LibraryType: "tv", RenameEnabled: true}
 	candidate := &model.MediaCandidate{Path: "/tv/Show", Kind: "tv", RepresentativeFile: "S03 第四季/raw.S03E01.mkv"}
