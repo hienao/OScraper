@@ -265,7 +265,7 @@ func (s *TargetService) BrowseConnection(ctx context.Context, id uint, requested
 
 func (s *TargetService) validate(ctx context.Context, request SaveTargetCommand, excludeID uint) (string, *uint, string, string, error) {
 	libraryType := strings.ToLower(strings.TrimSpace(request.LibraryType))
-	if libraryType != "movie" && libraryType != "tv" && libraryType != "anime" {
+	if libraryType != "movie" && libraryType != "tv" && libraryType != "anime" && libraryType != "music" {
 		return "", nil, "", "", BadRequest("target.invalid_library_type", "Scrape target media type is invalid")
 	}
 	source := strings.ToLower(strings.TrimSpace(request.SourceType))

@@ -235,3 +235,12 @@ docker compose logs --tail=200 oscraper
 版权所有 © 2026 hienao。
 
 OScraper 的原创源代码和文档采用 [知识共享 署名—禁止演绎 4.0 国际许可证](LICENSE)（`CC-BY-ND-4.0`）。在保留署名的前提下，允许复制和重新分发未经修改的原始内容，包括商业用途；禁止分发经过修改、改编或二次开发的版本。第三方组件仍遵循各自的许可证。
+
+## 音乐阶段说明
+
+音乐端点为 `/api/music/preview`、`/api/music/execute`、`/api/music/providers` 和 `/api/music/artwork`。预览计划默认 24 小时有效，执行必须显式确认，检测到 CUE 会阻断，OpenList/HTTP 目标始终只读，目标冲突不会覆盖。当前内置 MusicBrainz 与 Cover Art Archive，网易云和 QQ 适配器默认关闭，启用时需要管理员提供稳定 HTTP API URL。歌词仅接受来源明确的外挂 LRC，项目不会伪造歌词，用户需自行确认内容授权。
+
+标签写入依赖格式专用后端，当前执行闭环安全完成备份和重命名，并明确返回标签写入后端未安装提示。该限制不会影响只读扫描、候选匹配、计划预览和回滚备份。
+
+
+MP3、FLAC、M4A/MP4 已支持常用标签和封面写入，执行后会重新读取关键字段校验。OGG/Opus/WAV 仍安全限制为扫描和重命名。FLAC 保留既有 Vorbis 评论并写入 METADATA_BLOCK_PICTURE，M4A 保留未知 atom。
