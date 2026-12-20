@@ -13,6 +13,7 @@ services:
       PUID: ${PUID:-1000}
       PGID: ${PGID:-1000}
       MEDIA_GID: ${MEDIA_GID:-}
+      MUSIC_MEDIA_ROOTS: ${MUSIC_MEDIA_ROOTS:-/media/music,/music}
       UMASK: "${UMASK:-002}"
       API_LOG_QUEUE_SIZE: ${API_LOG_QUEUE_SIZE:-5000}
       API_LOG_BATCH_SIZE: ${API_LOG_BATCH_SIZE:-100}
@@ -28,4 +29,6 @@ services:
       - ${HOST_DATA_DIR:-./runtime/data}:/data
       - ${HOST_CACHE_DIR:-./runtime/cache}:/cache
       - ${HOST_MEDIA_DIR:-./runtime/media}:/media
+      # Optional independent music library mount. Set MUSIC_HOST_DIR in .env.
+      - ${MUSIC_HOST_DIR:-./runtime/music}:/music
     restart: unless-stopped

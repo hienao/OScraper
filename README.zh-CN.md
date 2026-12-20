@@ -244,3 +244,7 @@ OScraper 的原创源代码和文档采用 [知识共享 署名—禁止演绎 4
 
 
 MP3、FLAC、M4A/MP4 已支持常用标签和封面写入，执行后会重新读取关键字段校验。OGG/Opus/WAV 仍安全限制为扫描和重命名。FLAC 保留既有 Vorbis 评论并写入 METADATA_BLOCK_PICTURE，M4A 保留未知 atom。
+
+### 音乐根目录与安全限制
+
+音乐扫描使用逗号分隔的 `MUSIC_MEDIA_ROOTS`，默认值为 `/media/music,/music`。Compose 将 `MUSIC_HOST_DIR` 挂载到 `/music`，设置宿主机音乐目录后可通过 `GET /api/music/roots` 获取允许根。根外路径、远程 URL 和符号链接逃逸会返回 `music.path_not_allowed` 或 `music.remote_read_only`。MP3、FLAC、M4A 标签写入和重命名必须位于允许根且容器用户可写，执行前会再次校验预览路径。

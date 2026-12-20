@@ -45,7 +45,7 @@ func New(cfg *config.Config, db *gorm.DB, logManager *logging.Manager, dependenc
 	jobHandler := handler.NewJobHandler(dependencies.Jobs, dependencies.JobRecords)
 	batchHandler := handler.NewBatchHandler(dependencies.Batches)
 	logHandler := handler.NewLogHandler(logManager, db, dependencies.Logs)
-	musicHandler := handler.NewMusicHandler()
+	musicHandler := handler.NewMusicHandler(cfg.MusicMediaRoots)
 
 	health := func(c *gin.Context) {
 		if dependencies.Health == nil {
@@ -133,6 +133,7 @@ func New(cfg *config.Config, db *gorm.DB, logManager *logging.Manager, dependenc
 
 		music := api.Group("/music", middleware.JWTAuth(cfg, db), middleware.AdminSetupComplete(), middleware.AdminOnly())
 		{
+			music.GET("/roots", musicHandler.Roots)
 			music.POST("/preview", musicHandler.Preview)
 			music.POST("/execute", musicHandler.Execute)
 			music.GET("/providers", musicHandler.Providers)

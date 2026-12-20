@@ -91,3 +91,7 @@ docker compose start app
 - `local.cross_device_move`：源和目标落在不同文件系统；首版不会自动复制后删除，请调整挂载或目标目录。
 
 应用收到 SIGTERM 后会停止接收新 HTTP 请求并等待作业退出，最长 10 秒。尚未安全结束的作业会在下次启动时标记为可重试。
+
+### 音乐目录
+
+`MUSIC_MEDIA_ROOTS` 默认是 `/media/music,/music`。Compose 中设置 `MUSIC_HOST_DIR=/srv/music` 可使用独立挂载 `/music`，再调用 `GET /api/music/roots` 获取允许根。`music.path_not_allowed` 表示根外路径或符号链接逃逸，`music.remote_read_only` 表示 OpenList/HTTP 远程路径不可写。MP3、FLAC、M4A 标签、备份和重命名都必须位于允许根且可写，预览建立和执行时都会校验。

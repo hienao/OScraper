@@ -41,8 +41,13 @@ type musicPlan struct {
 }
 
 var musicPlans = map[string]musicPlan{}
+var musicGuard = music.NewAccessGuard([]string{"/media/music", "/music"})
 
-func NewMusicHandler() *MusicHandler { return &MusicHandler{} }
+func NewMusicHandler(roots []string) *MusicHandler {
+	musicGuard = music.NewAccessGuard(roots)
+	return &MusicHandler{}
+}
+func (h *MusicHandler) Roots(c *gin.Context) { response.Success(c, gin.H{"roots": musicGuard.Roots()}) }
 func (h *MusicHandler) Preview(c *gin.Context) {
 	var req musicPreviewRequest
 	if !bindJSON(c, &req) {
@@ -57,6 +62,15 @@ func (h *MusicHandler) Preview(c *gin.Context) {
 	}
 	plan := musicPlan{ID: fmt.Sprintf("%d", time.Now().UnixNano()), Mode: req.Mode, Backup: req.Backup, ExpiresAt: time.Now().Add(24 * time.Hour)}
 	for _, requested := range req.Paths {
+		if strings.HasPrefix(requested, "http://") || strings.HasPrefix(requested, "https://") {
+			response.Forbidden(c, "music.remote_read_only", "OpenList and remote paths are read-only")
+			return
+		}
+		requested, authErr := musicGuard.Authorize(requested, true)
+		if authErr != nil {
+			response.Forbidden(c, "music.path_not_allowed", authErr.Error())
+			return
+		}
 		paths := []string{requested}
 		if st, statErr := os.Stat(requested); statErr == nil && st.IsDir() {
 			if scanned, scanErr := music.Scan(requested); scanErr == nil {
@@ -64,7 +78,11 @@ func (h *MusicHandler) Preview(c *gin.Context) {
 			}
 		}
 		for _, p := range paths {
-			clean := filepath.Clean(p)
+			clean, authErr := musicGuard.Authorize(p, false)
+			if authErr != nil {
+				response.Forbidden(c, "music.path_not_allowed", authErr.Error())
+				return
+			}
 			if strings.HasPrefix(clean, "http://") || strings.HasPrefix(clean, "https://") {
 				plan.ReadOnly = true
 				plan.Items = append(plan.Items, musicPlanItem{Source: p, Warnings: []string{"OpenList/remote targets are read-only"}})
@@ -120,6 +138,16 @@ func (h *MusicHandler) Execute(c *gin.Context) {
 		return
 	}
 	for _, i := range p.Items {
+		if _, e := musicGuard.Authorize(i.Source, false); e != nil {
+			response.Forbidden(c, "music.path_not_allowed", e.Error())
+			return
+		}
+		if i.Target != "" {
+			if _, e := musicGuard.Authorize(i.Target, false); e != nil {
+				response.Forbidden(c, "music.path_not_allowed", e.Error())
+				return
+			}
+		}
 		for _, w := range i.Warnings {
 			if strings.Contains(w, "CUE") {
 				response.Conflict(c, "music.cue_pending", w)
