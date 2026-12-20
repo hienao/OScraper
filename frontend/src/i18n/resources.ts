@@ -9,7 +9,7 @@ const en = {
     theme: { dark: 'Use dark theme', light: 'Use light theme' },
     navigation: {
       aria: 'Application navigation', open: 'Open navigation', close: 'Close navigation', skip: 'Skip to content', logout: 'Log out',
-      primary: 'Workspace', administration: 'Administration', overview: 'Overview', connections: 'OpenList connections', targets: 'Scrape targets', jobs: 'Scrape jobs', settings: 'Scraping settings', logs: 'Logs', support: 'Support OScraper', profile: 'Profile', administrator: 'Administrator',
+      primary: 'Workspace', administration: 'Administration', overview: 'Overview', music: 'Music', connections: 'OpenList connections', targets: 'Scrape targets', jobs: 'Scrape jobs', settings: 'Scraping settings', logs: 'Logs', support: 'Support OScraper', profile: 'Profile', administrator: 'Administrator',
     },
     auth: {
       login: { title: 'Welcome back', description: 'Sign in to manage OpenList scraping', username: 'Username', password: 'Password', submit: 'Sign in', submitting: 'Signing in…', hint: 'First start: use admin / admin, then set permanent credentials.', failed: 'Sign-in failed' },
@@ -87,7 +87,7 @@ const zhCN = {
     theme: { dark: '切换到深色主题', light: '切换到浅色主题' },
     navigation: {
       aria: '应用导航', open: '打开导航', close: '关闭导航', skip: '跳到主要内容', logout: '退出登录',
-      primary: '工作台', administration: '管理', overview: '概览', connections: 'OpenList 连接', targets: '刮削目标', jobs: '刮削作业', settings: '刮削设置', logs: '日志', support: '赞赏支持', profile: '个人资料', administrator: '管理员',
+      primary: '工作台', administration: '管理', overview: '概览', music: '音乐', connections: 'OpenList 连接', targets: '刮削目标', jobs: '刮削作业', settings: '刮削设置', logs: '日志', support: '赞赏支持', profile: '个人资料', administrator: '管理员',
     },
     auth: {
       login: { title: '欢迎回来', description: '登录后管理 OpenList 刮削', username: '用户名', password: '密码', submit: '登录', submitting: '登录中…', hint: '首次启动请使用 admin / admin，随后设置正式凭据。', failed: '登录失败' },

@@ -1,0 +1,204 @@
+package music
+
+import (
+	"bufio"
+	"encoding/binary"
+	"errors"
+	id3 "github.com/bogem/id3v2"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+)
+
+type Tags struct {
+	Artist, AlbumArtist, Album, Title, Genre string
+	TrackNumber, DiscNumber, Year            int
+	Duration                                 float64
+	Codec                                    string
+	Bitrate, SampleRate, Channels            int
+	EmbeddedArtwork, Cue                     bool
+}
+
+var supported = map[string]string{".mp3": "MP3", ".flac": "FLAC", ".m4a": "M4A", ".mp4": "M4A", ".ogg": "OGG", ".opus": "Opus", ".wav": "WAV"}
+
+func Supported(path string) bool { _, ok := supported[strings.ToLower(filepath.Ext(path))]; return ok }
+func Scan(root string) ([]string, error) {
+	st, err := os.Stat(root)
+	if err != nil {
+		return nil, err
+	}
+	if !st.IsDir() {
+		return nil, errors.New("music root is not a directory")
+	}
+	var out []string
+	err = filepath.WalkDir(root, func(p string, d os.DirEntry, e error) error {
+		if e != nil {
+			return e
+		}
+		if !d.IsDir() && Supported(p) {
+			out = append(out, p)
+		}
+		return nil
+	})
+	return out, err
+}
+func Parse(path string) (Tags, error) {
+	if !Supported(path) {
+		return Tags{}, errors.New("unsupported audio format")
+	}
+	t := Tags{Title: strings.TrimSuffix(filepath.Base(path), filepath.Ext(path)), Codec: supported[strings.ToLower(filepath.Ext(path))]}
+	parseName(&t, t.Title)
+	f, err := os.Open(path)
+	if err != nil {
+		return t, err
+	}
+	defer f.Close()
+	if strings.EqualFold(filepath.Ext(path), ".m4a") || strings.EqualFold(filepath.Ext(path), ".mp4") {
+		parseMP4Tags(&t, path)
+	}
+	if strings.EqualFold(filepath.Ext(path), ".mp3") {
+		if tag, e := id3.Open(path, id3.Options{Parse: true}); e == nil {
+			t.Title = tag.Title()
+			t.Artist = tag.Artist()
+			t.Album = tag.Album()
+			t.Genre = tag.Genre()
+			t.Year, _ = strconv.Atoi(tag.Year())
+			if f := tag.GetTextFrame("TPE2"); f.Text != "" {
+				t.AlbumArtist = f.Text
+			}
+			if f := tag.GetTextFrame("TRCK"); f.Text != "" {
+				t.TrackNumber, _ = strconv.Atoi(strings.Split(f.Text, "/")[0])
+			}
+		} else {
+			parseID3(&t, f)
+		}
+	}
+	if _, err := os.Stat(strings.TrimSuffix(path, filepath.Ext(path)) + ".cue"); err == nil {
+		t.Cue = true
+	}
+	return t, nil
+}
+func parseName(t *Tags, n string) {
+	parts := strings.Split(n, " - ")
+	if len(parts) >= 2 {
+		t.Artist = strings.TrimSpace(parts[0])
+		t.Title = strings.TrimSpace(parts[len(parts)-1])
+		if len(parts) > 2 {
+			t.Album = strings.TrimSpace(parts[1])
+		}
+	}
+	re := regexp.MustCompile(`(?i)\[(\d{4})\]`)
+	if m := re.FindStringSubmatch(n); len(m) > 0 {
+		t.Year, _ = strconv.Atoi(m[1])
+	}
+}
+func parseID3(t *Tags, f *os.File) {
+	h := make([]byte, 10)
+	if _, e := f.ReadAt(h, 0); e != nil || string(h[:3]) != "ID3" {
+		return
+	}
+	size := int(h[6]&0x7f)<<21 | int(h[7]&0x7f)<<14 | int(h[8]&0x7f)<<7 | int(h[9]&0x7f)
+	b := make([]byte, size)
+	if _, e := f.ReadAt(b, 10); e != nil {
+		return
+	}
+	for i := 0; i+10 <= len(b); {
+		id := string(b[i : i+4])
+		n := int(binary.BigEndian.Uint32(b[i+4 : i+8]))
+		if n <= 0 || i+10+n > len(b) {
+			break
+		}
+		v := strings.TrimSpace(string(b[i+11 : i+10+n]))
+		switch id {
+		case "TPE1":
+			t.Artist = v
+		case "TPE2":
+			t.AlbumArtist = v
+		case "TALB":
+			t.Album = v
+		case "TIT2":
+			t.Title = v
+		case "TCON":
+			t.Genre = v
+		case "TRCK":
+			t.TrackNumber, _ = strconv.Atoi(strings.Split(v, "/")[0])
+		case "TPOS":
+			t.DiscNumber, _ = strconv.Atoi(strings.Split(v, "/")[0])
+		case "TYER", "TDRC":
+			t.Year, _ = strconv.Atoi(v[:min(4, len(v))])
+		case "APIC":
+			t.EmbeddedArtwork = true
+		}
+		i += 10 + n
+	}
+}
+func min(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}
+
+// ReadCueHeader provides a cheap, deterministic cue status without splitting tracks.
+func ReadCueHeader(path string) (bool, error) {
+	f, e := os.Open(path)
+	if e != nil {
+		return false, e
+	}
+	defer f.Close()
+	s := bufio.NewScanner(f)
+	for s.Scan() {
+		if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(s.Text())), "FILE ") {
+			return true, nil
+		}
+	}
+	return false, s.Err()
+}
+
+func parseMP4Tags(t *Tags, path string) {
+	b, e := os.ReadFile(path)
+	if e != nil {
+		return
+	}
+	var walk func([]byte)
+	walk = func(x []byte) {
+		for o := 0; o+8 <= len(x); {
+			n := int(binary.BigEndian.Uint32(x[o:]))
+			if n < 8 || o+n > len(x) {
+				return
+			}
+			a := x[o : o+n]
+			typ := string(a[4:8])
+			if typ == "ilst" {
+				walk(a[8:])
+			} else if typ == "data" && len(a) > 16 {
+				v := string(a[16:])
+				_ = v
+			} else if typ == "©nam" || typ == "©ART" || typ == "aART" || typ == "©alb" || typ == "©gen" || typ == "©day" {
+				if len(a) > 16 {
+					v := string(a[16:])
+					switch typ {
+					case "©nam":
+						t.Title = v
+					case "©ART":
+						t.Artist = v
+					case "aART":
+						t.AlbumArtist = v
+					case "©alb":
+						t.Album = v
+					case "©gen":
+						t.Genre = v
+					case "©day":
+						t.Year, _ = strconv.Atoi(v)
+					}
+				}
+			} else {
+				walk(a[8:])
+			}
+			o += n
+		}
+	}
+	walk(b)
+}
