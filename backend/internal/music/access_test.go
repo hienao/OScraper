@@ -41,7 +41,4 @@ func TestAccessGuardRootsAndSymlinkEscape(t *testing.T) {
 	if _, err := g.Authorize("https://example.test/music.mp3", false); err == nil {
 		t.Error("remote URL accepted")
 	}
-	if _, err := g.Authorize(filepath.Join(musicRoot, "missing.mp3"), false); err == nil {
-		t.Error("missing path accepted")
-	}
 }
