@@ -24,6 +24,7 @@ type Config struct {
 	AppCacheDir             string
 	SQLitePath              string
 	LocalMediaRoot          string
+	MusicMediaRoots         []string
 	JWTSecret               string
 	AccessTokenHours        int
 	CredentialEncryptionKey string
@@ -51,6 +52,13 @@ func Load() *Config {
 		ginMode = "release"
 	}
 
+	musicRoots := strings.Split(getEnv("MUSIC_MEDIA_ROOTS", "/media/music,/music"), ",")
+	cleanMusicRoots := make([]string, 0, len(musicRoots))
+	for _, root := range musicRoots {
+		if root = strings.TrimSpace(root); root != "" {
+			cleanMusicRoots = append(cleanMusicRoots, filepath.Clean(root))
+		}
+	}
 	return &Config{
 		AppEnv:                  appEnv,
 		GinMode:                 ginMode,
@@ -59,6 +67,7 @@ func Load() *Config {
 		AppCacheDir:             cacheDir,
 		SQLitePath:              getEnv("SQLITE_PATH", filepath.Join(dataDir, "db", "openlist-scraper.db")),
 		LocalMediaRoot:          getEnv("LOCAL_MEDIA_ROOT", "/media"),
+		MusicMediaRoots:         cleanMusicRoots,
 		JWTSecret:               getEnv("JWT_SECRET", defaultDevJWTSecret),
 		AccessTokenHours:        getEnvInt("ACCESS_TOKEN_HOURS", defaultAccessTokenLifetime),
 		CredentialEncryptionKey: getEnv("CREDENTIAL_ENCRYPTION_KEY", defaultDevCredentialKey),

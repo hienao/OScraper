@@ -239,3 +239,7 @@ For backup, recovery, permissions, gray release, and failure handling, see the [
 Copyright © 2026 hienao.
 
 OScraper's original source code and documentation are licensed under the [Creative Commons Attribution-NoDerivatives 4.0 International License](LICENSE) (`CC-BY-ND-4.0`). You may copy and redistribute unmodified material with attribution, including for commercial purposes. You may not distribute modified, adapted, or derivative versions. Third-party components remain subject to their respective licenses.
+
+### Music roots and safety
+
+Music scanning uses `MUSIC_MEDIA_ROOTS`, a comma-separated list of container paths. Its default is `/media/music,/music`. Compose mounts `MUSIC_HOST_DIR` at `/music`; set it to your host library, then use `GET /api/music/roots` to obtain selectable roots. Paths outside configured roots, remote URLs, and symlink escapes return `music.path_not_allowed` or `music.remote_read_only`. MP3, FLAC, and M4A tag writes and renames require authorized local paths and write permission, and preview paths are checked again before execution.
