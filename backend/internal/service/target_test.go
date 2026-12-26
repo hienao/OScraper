@@ -158,3 +158,73 @@ func TestDeleteTargetRemovesScanCatalogAtomically(t *testing.T) {
 		t.Fatalf("catalog was not deleted: scans=%d candidates=%d previews=%d", scanCount, candidateCount, previewCount)
 	}
 }
+
+func TestLocalRootsByMediaType(t *testing.T) {
+	s, _ := newTargetTestService(t)
+	first, video, audio, shared := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
+	missing := filepath.Join(first, "missing")
+	link := filepath.Join(first, "link")
+	if err := os.Symlink(audio, link); err != nil {
+		t.Fatal(err)
+	}
+	s.local = configuredStorage("", []string{first, video, shared, missing, link})
+	s.SetMusicRoots([]string{audio, shared})
+	status := s.LocalStatus()
+	if status.Root != first || len(status.VideoRoots) != 5 || status.VideoRoots[3].Mounted || status.VideoRoots[4].Readable || !status.MusicRoots[0].Readable {
+		t.Fatalf("%+v", status)
+	}
+	ctx := t.Context()
+	if level, err := s.BrowseLocal(ctx, ""); err != nil || level.Path != first || len(level.Entries) != 0 {
+		t.Fatal(level, err)
+	}
+	for _, kind := range []string{"movie", "tv", "anime", "music"} {
+		root, other := video, audio
+		if kind == "music" {
+			root, other = audio, video
+		}
+		child := filepath.Join(root, kind)
+		if err := os.Mkdir(child, 0700); err != nil {
+			t.Fatal(err)
+		}
+		for _, path := range []string{root, child, shared} {
+			selected := root
+			if path == shared {
+				selected = shared
+			}
+			level, err := s.BrowseRoot(ctx, kind, selected, path)
+			if err != nil || level.Path != path {
+				t.Fatal(level, err)
+			}
+		}
+		if _, err := s.BrowseRoot(ctx, kind, other, other); err == nil {
+			t.Fatal("wrong type", kind)
+		}
+		if _, err := s.BrowseRoot(ctx, kind, root, shared); err == nil {
+			t.Fatal("crossed selected root")
+		}
+		cmd := SaveTargetCommand{SourceType: "local", Name: kind, LibraryType: kind, RootPath: other}
+		if _, err := s.Create(ctx, 1, cmd); err == nil {
+			t.Fatal("saved unauthorized target")
+		}
+		cmd.RootPath = root
+		target, err := s.Create(ctx, 1, cmd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd.RootPath = child
+		if _, err = s.Update(ctx, target.ID, 1, cmd); err != nil {
+			t.Fatal(err)
+		}
+		if level, err := s.Browse(ctx, target.ID, "", false); err != nil || level.Path != child {
+			t.Fatal(level, err)
+		}
+		if _, err = s.Browse(ctx, target.ID, root, false); err == nil {
+			t.Fatal("escaped target")
+		}
+	}
+	for _, pair := range [][2]string{{first, link}, {link, link}, {first, first + "/../"}, {missing, missing}, {"/", "/"}, {first, first + "suffix"}} {
+		if _, err := s.BrowseRoot(ctx, "movie", pair[0], pair[1]); err == nil {
+			t.Fatal(pair)
+		}
+	}
+}

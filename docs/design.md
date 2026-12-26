@@ -24,7 +24,7 @@ OScraper 定位为一个独立的媒体目录刮削工作台：用户可以配�
 ### 2.1 首个可用版本包含
 
 1. 管理 OpenList 连接：地址、Token、账号根路径、QPS/QPM、连接测试。
-2. 管理刮削目标：存储来源（OpenList/本地）、受控根目录、媒体类型和重命名权限；本地根目录必须位于 `/media`。
+2. 管理刮削目标：存储来源（OpenList/本地）、受控根目录、媒体类型和重命名权限；本地目标必须位于对应媒体类型的授权根内。
 3. 按需加载目录树；大型目录首次只读取当前层。
 4. 扫描目标目录并形成媒体候选：
    - 电影：第一层电影目录；根目录平铺视频按 TMDB ID 或“标题+年份”保守归组，同一电影的多个清晰度/剪辑版本形成一个候选。
@@ -81,7 +81,9 @@ OpenList 的目录创建、移动、重命名和上传不是一个数据库事�
 - 新名称不能包含 `/`、`\\`、`.`、`..`，并执行长度和控制字符校验。
 - OpenList `File-Path` 请求头按 UTF-8 百分号编码，空格编码为 `%20`。
 
-本地路径还必须满足：只允许 `/media` 的真实子路径；逐层使用 `Lstat` 阻止符号链接逃逸；媒体重命名使用不覆盖目标的原子操作；元数据先写同目录临时文件并 `fsync` 后替换。跨文件系统移动不会自动退化为复制后删除。
+`GET /api/local-storage/status` 保留首个影视根状态字段，另返回 `video_roots` 和 `music_roots` 状态数组。`GET /api/local-storage/tree?library_type=music&root=/music&path=/music` 按类型和根校验。省略类型和根时沿用首个影视根。目标仍保存绝对路径，扫描、预览和执行按当前授权重新检查。
+
+本地路径还必须满足：只允许对应授权根本身和真实子路径；逐层使用 `Lstat` 阻止符号链接逃逸；媒体重命名使用不覆盖目标的原子操作；元数据先写同目录临时文件并 `fsync` 后替换。跨文件系统移动不会自动退化为复制后删除。
 
 ### 3.4 只迁移领域行为
 
@@ -102,7 +104,7 @@ flowchart LR
     A --> LG["Logging service"]
 
     SC --> OP["Parser and rename planner"]
-    SC --> LS["Local storage /media"]
+    SC --> LS["Authorized local roots"]
     SC --> TP["TMDB provider"]
     SC -. optional .-> AI["OpenAI-compatible recognizer"]
     SC --> SW["Persistent scan queue"]
@@ -542,7 +544,9 @@ flowchart LR
 | 变量 | 默认值 | 说明 |
 |---|---|---|
 | `SQLITE_PATH` | `/data/db/openlist-scraper.db` | SQLite 文件 |
-| `LOCAL_MEDIA_ROOT` | `/media` | 本地媒体安全根目录，容器部署不建议修改 |
+| `LOCAL_MEDIA_ROOT` | `/media` | 影视单根兼容配置 |
+| `LOCAL_MEDIA_ROOTS` | 空 | 非空时替代单根配置，电影、电视剧、动画共用，逗号分隔 |
+| `MUSIC_MEDIA_ROOTS` | `/media/music,/music` | 独立音乐根列表，允许显式共享 |
 | `JWT_SECRET` | 无生产默认值 | 至少 32 位 |
 | `CREDENTIAL_ENCRYPTION_KEY` | 无 | 32-byte key 的 base64 表示 |
 | `TZ` | `UTC` | 应用时区 |

@@ -4,7 +4,7 @@ import { Button } from '@appica/ui-react/button'
 import { Input } from '@appica/ui-react/input'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { TFunction } from 'i18next'
-import { useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router-dom'
 import { connectionApi, jobApi, localStorageApi, previewApi, targetApi } from '@/api/services'
@@ -87,7 +87,8 @@ export function TargetsPage() {
   const [browsing, setBrowsing] = useState<ScrapeTarget | null>(null)
   const [browserPath, setBrowserPath] = useState('')
   const [localBrowserOpen, setLocalBrowserOpen] = useState(false)
-  const [localBrowserPath, setLocalBrowserPath] = useState('/media')
+  const [localBrowserPath, setLocalBrowserPath] = useState('')
+  const [chosenRoot, setChosenRoot] = useState('')
   const [remoteBrowserOpen, setRemoteBrowserOpen] = useState(false)
   const [remoteBrowserPath, setRemoteBrowserPath] = useState('/')
   const [scanTarget, setScanTarget] = useState<ScrapeTarget | null>(null)
@@ -208,10 +209,40 @@ export function TargetsPage() {
     onSuccess: (data) => queryClient.setQueryData(['target-tree', browsing?.id, browserPath], data),
     onError: (error) => setNotice({ variant: 'error', text: errorMessage(error, t('targets.browserError')) }),
   })
+  const local = form.source_type === 'local'
+  const status = localStatus.data
+  const roots = form.library_type === 'music' ? status?.music_roots ?? [] : status?.video_roots ?? (status ? [status] : [])
+  const available = (item: LocalStorageStatus) => item.mounted && item.readable
+  const preferred = form.library_type === 'music'
+    ? roots.find(item => item.root === '/music' && available(item)) ?? roots.find(available) ?? roots[0]
+    : roots[0]
+  const matchingRoot = roots.filter(item => isWithinRemotePath(item.root, form.root_path))
+    .sort((a, b) => b.root.length - a.root.length)[0]
+  const localRoot = chosenRoot || matchingRoot?.root || ''
+  const currentRoot = roots.find(item => item.root === localRoot)
+  const canBrowse = local && currentRoot && available(currentRoot) && !localStatus.error
+  const defaultRoot = preferred?.root
+
+  useEffect(() => {
+    if (formOpen && local && !form.root_path && defaultRoot) {
+      setChosenRoot(defaultRoot)
+      setForm(previous => ({ ...previous, root_path: defaultRoot }))
+    }
+  }, [formOpen, local, form.root_path, defaultRoot])
+
+  function resetBrowser(root = '') {
+    setChosenRoot(root)
+    setLocalBrowserOpen(false)
+    setLocalBrowserPath('')
+    setRemoteBrowserOpen(false)
+  }
+
   const localTree = useQuery({
-    queryKey: ['local-storage-tree', localBrowserPath],
-    queryFn: () => localStorageApi.tree(localBrowserPath),
-    enabled: localBrowserOpen,
+    queryKey: ['local-storage-tree', form.library_type, localRoot, localBrowserPath],
+    queryFn: ({ signal }) => localStorageApi.tree(form.library_type, localRoot, localBrowserPath, signal),
+    enabled: localBrowserOpen && Boolean(canBrowse),
+    retry: false,
+    gcTime: 0,
   })
   const remoteTree = useQuery({
     queryKey: ['openlist-connection-tree', form.connection_id, remoteBrowserPath],
@@ -221,17 +252,16 @@ export function TargetsPage() {
 
   const enabledConnections = (connections.data ?? []).filter((connection) => connection.enabled)
   const selectedConnection = connections.data?.find((connection) => connection.id === form.connection_id)
-  const musicLocal = form.library_type === 'music' && form.source_type === 'local'
-  const localRoot = localStatus.data?.root ?? '/media'
-
   function openCreate() {
+    resetBrowser()
     setEditing(null)
     const connection = enabledConnections[0]
-    setForm({ ...emptyForm, source_type: connection ? 'openlist' : 'local', connection_id: connection?.id, root_path: connection ? normalizeRemotePath(connection.base_path) : localRoot })
+    setForm({ ...emptyForm, source_type: connection ? 'openlist' : 'local', connection_id: connection?.id, root_path: connection ? normalizeRemotePath(connection.base_path) : '' })
     setNotice(null)
     setFormOpen(true)
   }
   function openEdit(target: ScrapeTarget) {
+    resetBrowser()
     setEditing(target)
     setForm({ source_type: target.source_type, connection_id: target.connection_id, name: target.name, root_path: target.root_path, library_type: target.library_type, rename_enabled: target.rename_enabled, enabled: target.enabled })
     setFormOpen(true)
@@ -281,6 +311,7 @@ export function TargetsPage() {
 
   async function submit(event: FormEvent) {
     event.preventDefault()
+    if (local && (!canBrowse || !isWithinRemotePath(localRoot, form.root_path))) return
     setNotice(null)
     try {
       if (editing) await update.mutateAsync({ id: editing.id, input: form })
@@ -302,7 +333,8 @@ export function TargetsPage() {
 
   function changeSource(source: SourceType) {
     const connection = enabledConnections[0]
-    setForm({ ...form, source_type: source, connection_id: source === 'openlist' ? connection?.id : undefined, root_path: source === 'local' ? (form.library_type === 'music' ? '/music' : localRoot) : normalizeRemotePath(connection?.base_path ?? '/') })
+    resetBrowser()
+    setForm({ ...form, source_type: source, connection_id: source === 'openlist' ? connection?.id : undefined, root_path: source === 'local' ? '' : normalizeRemotePath(connection?.base_path ?? '/') })
   }
 
   function changeConnection(connectionID: number) {
@@ -389,13 +421,30 @@ export function TargetsPage() {
         </div>
       </Panel>
 
-      <AppDialog open={formOpen} onOpenChange={setFormOpen} width="sm" closeLabel={t('common.close')} title={t(editing ? 'targets.editTitle' : 'targets.createTitle')} description={t('targets.createDescription')} onSubmit={(event) => void submit(event)} bodyClassName="space-y-4" footer={<><Button type="button" variant="ghost" onClick={() => setFormOpen(false)}>{t('common.cancel')}</Button><Button type="submit" className="gap-2" disabled={saving || (form.source_type === 'openlist' && !form.connection_id)}>{saving ? t('targets.saving') : <><Check size={16} />{t('common.save')}</>}</Button></>}>
+      <AppDialog open={formOpen} onOpenChange={setFormOpen} width="sm" closeLabel={t('common.close')} title={t(editing ? 'targets.editTitle' : 'targets.createTitle')} description={t('targets.createDescription')} onSubmit={(event) => void submit(event)} bodyClassName="space-y-4" footer={<><Button type="button" variant="ghost" onClick={() => setFormOpen(false)}>{t('common.cancel')}</Button><Button type="submit" className="gap-2" disabled={saving || (local ? !canBrowse : !form.connection_id)}>{saving ? t('targets.saving') : <><Check size={16} />{t('common.save')}</>}</Button></>}>
         <FormField label={t('targets.name')}><Input value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} placeholder={t('targets.placeholderName')} required maxLength={100} /></FormField>
         <FormField label={t('targets.sourceType')}><AppSelect value={form.source_type} onValueChange={(value) => changeSource(value as SourceType)} ariaLabel={t('targets.sourceType')} options={[{ value: 'openlist', label: t('targets.source.openlist'), disabled: enabledConnections.length === 0 }, { value: 'local', label: t('targets.source.local') }]} /></FormField>
         {form.source_type === 'openlist' && <FormField label={t('targets.connection')}><AppSelect value={String(form.connection_id ?? '')} onValueChange={(value) => changeConnection(Number(value))} ariaLabel={t('targets.connection')} options={(connections.data ?? []).map((connection) => ({ value: String(connection.id), label: connection.name, disabled: !connection.enabled }))} /></FormField>}
-        <FormField label={t('targets.rootPath')} description={musicLocal ? 'MUSIC_MEDIA_ROOTS · /music' : form.source_type === 'local' && localStatus.data ? localStatusDescription(localStatus.data, t) : undefined}><div className="flex gap-2"><Input value={form.root_path} readOnly={!musicLocal} onChange={e => setForm({ ...form, root_path: e.target.value })} required /><Button type="button" variant="outline" disabled={form.source_type === 'openlist' && !form.connection_id} onClick={form.source_type === 'local' ? openLocalBrowser : openRemoteBrowser}>{t('targets.choose')}</Button></div></FormField>
-        <FormField label={t('targets.libraryType')}><AppSelect value={form.library_type} onValueChange={(library_type) => setForm({ ...form, library_type: library_type as LibraryType,
-          root_path: form.source_type !== 'local' ? form.root_path : library_type === 'music' ? '/music' : musicLocal ? localRoot : form.root_path })} ariaLabel={t('targets.libraryType')} options={(['movie', 'tv', 'anime', 'music'] as LibraryType[]).map((type) => ({ value: type, label: t(`targets.${type}`) }))} /></FormField>
+        <FormField label={t('targets.libraryType')}><AppSelect value={form.library_type} onValueChange={(value) => {
+          if (value === form.library_type) return
+          resetBrowser()
+          setForm({ ...form, library_type: value as LibraryType, root_path: local ? '' : form.root_path })
+        }} ariaLabel={t('targets.libraryType')} options={(['movie', 'tv', 'anime', 'music'] as LibraryType[]).map((type) => ({ value: type, label: t(`targets.${type}`) }))} /></FormField>
+        {local && <FormField label={t('targets.localRoot')} description={<span className="break-all">
+          {localStatus.isLoading ? t('common.loading') : currentRoot && !localStatus.error ? localStatusDescription(currentRoot, t) : t('targets.rootUnavailable')}
+        </span>}>
+          <AppSelect value={localRoot} ariaLabel={t('targets.localRoot')} placeholder={t('targets.rootUnavailable')}
+            className="min-h-11 min-w-0 truncate sm:min-h-9"
+            options={roots.map(item => ({ value: item.root, label: available(item) ? item.root : t('targets.unavailableOption', { root: item.root }), disabled: !available(item) }))}
+            onValueChange={root => {
+              resetBrowser(root)
+              setForm({ ...form, root_path: root })
+            }} />
+        </FormField>}
+        <FormField label={t('targets.rootPath')}><div className="flex min-w-0 gap-2">
+          <Input value={form.root_path} readOnly required className="min-w-0" />
+          <Button type="button" variant="outline" className="min-h-11 shrink-0 sm:min-h-9" disabled={local ? !canBrowse : !form.connection_id} onClick={local ? openLocalBrowser : openRemoteBrowser}>{t('targets.choose')}</Button>
+        </div></FormField>
         <CheckboxField checked={form.rename_enabled} onCheckedChange={(rename_enabled) => setForm({ ...form, rename_enabled })} label={t('targets.rename')} description={t('targets.renameWarning')} />
         {editing && <CheckboxField checked={form.enabled} onCheckedChange={(enabled) => setForm({ ...form, enabled })} label={t('targets.enabled')} />}
       </AppDialog>
@@ -412,12 +461,12 @@ export function TargetsPage() {
       </AppDialog>
 
       <AppDialog open={localBrowserOpen} onOpenChange={setLocalBrowserOpen} width="md" closeLabel={t('common.close')} title={t('targets.localBrowserTitle')} description={<span className="break-all font-mono text-xs">{localBrowserPath}</span>}>
-            <div className="mt-5 flex flex-wrap gap-2"><Button size="sm" variant="outline" className="gap-2" disabled={localBrowserPath === localRoot} onClick={localGoUp}><ArrowLeft size={15} />{t('targets.up')}</Button><Button size="sm" onClick={() => { setForm({ ...form, root_path: localBrowserPath }); setLocalBrowserOpen(false) }}>{t('targets.selectDirectory')}</Button></div>
+            <div className="mt-5 flex flex-wrap gap-2"><Button size="sm" variant="outline" className="gap-2" disabled={localBrowserPath === localRoot} onClick={localGoUp}><ArrowLeft size={15} />{t('targets.up')}</Button><Button size="sm" disabled={!canBrowse || !localTree.isSuccess || localTree.isFetching || localTree.data.path !== localBrowserPath || localTree.data.root_path !== localRoot} onClick={() => { setForm({ ...form, root_path: localBrowserPath }); setLocalBrowserOpen(false) }}>{t('targets.selectDirectory')}</Button></div>
             <div className="mt-4 overflow-x-clip rounded-xl border border-neutral-200 dark:border-neutral-800">
               {localTree.isLoading && <p className="p-5 text-sm text-neutral-500">{t('common.loading')}</p>}
               {localTree.error && <div className="p-4"><Message variant="error">{errorMessage(localTree.error, t('targets.browserError'))}</Message></div>}
-              {localTree.data?.entries.filter((entry) => entry.is_dir).length === 0 && <p className="p-8 text-center text-sm text-neutral-500">{t('targets.noEntries')}</p>}
-              {localTree.data?.entries.filter((entry) => entry.is_dir).map((entry) => <button key={entry.path} type="button" onClick={() => setLocalBrowserPath(entry.path)} className="flex w-full min-w-0 items-center gap-3 border-b border-neutral-200 px-4 py-3 text-left last:border-0 hover:bg-neutral-50 dark:border-neutral-800 dark:hover:bg-neutral-900"><span className="grid size-9 shrink-0 place-items-center rounded-lg bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300"><Package size={17} /></span><span className="min-w-0 flex-1"><span className="block truncate text-sm font-medium">{entry.name}</span></span></button>)}
+              {localTree.data?.entries.filter((entry) => entry.is_dir && isWithinRemotePath(localRoot, entry.path)).length === 0 && <p className="p-8 text-center text-sm text-neutral-500">{t('targets.noEntries')}</p>}
+              {localTree.data?.entries.filter((entry) => entry.is_dir && isWithinRemotePath(localRoot, entry.path)).map((entry) => <button key={entry.path} type="button" onClick={() => setLocalBrowserPath(entry.path)} className="flex w-full min-w-0 items-center gap-3 border-b border-neutral-200 px-4 py-3 text-left last:border-0 hover:bg-neutral-50 dark:border-neutral-800 dark:hover:bg-neutral-900"><span className="grid size-9 shrink-0 place-items-center rounded-lg bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300"><Package size={17} /></span><span className="min-w-0 flex-1"><span className="block truncate text-sm font-medium">{entry.name}</span></span></button>)}
             </div>
       </AppDialog>
 

@@ -13,6 +13,8 @@ services:
       PUID: ${PUID:-1000}
       PGID: ${PGID:-1000}
       MEDIA_GID: ${MEDIA_GID:-}
+      LOCAL_MEDIA_ROOT: ${LOCAL_MEDIA_ROOT:-/media}
+      LOCAL_MEDIA_ROOTS: "${LOCAL_MEDIA_ROOTS:-}"
       MUSIC_MEDIA_ROOTS: ${MUSIC_MEDIA_ROOTS:-/media/music,/music}
       UMASK: "${UMASK:-002}"
       API_LOG_QUEUE_SIZE: ${API_LOG_QUEUE_SIZE:-5000}
@@ -29,6 +31,8 @@ services:
       - ${HOST_DATA_DIR:-./runtime/data}:/data
       - ${HOST_CACHE_DIR:-./runtime/cache}:/cache
       - ${HOST_MEDIA_DIR:-./runtime/media}:/media
+      # For LOCAL_MEDIA_ROOTS=/media,/films add a corresponding mount, e.g.
+      # - /srv/films:/films:ro
       # Optional independent music library mount. Set MUSIC_HOST_DIR in .env.
       - ${MUSIC_HOST_DIR:-./runtime/music}:/music
     restart: unless-stopped

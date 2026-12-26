@@ -113,7 +113,7 @@ func (h *TargetHandler) LocalStatus(c *gin.Context) {
 }
 
 func (h *TargetHandler) BrowseLocal(c *gin.Context) {
-	level, err := h.service.BrowseLocal(c.Request.Context(), c.Query("path"))
+	level, err := h.service.BrowseRoot(c.Request.Context(), c.Query("library_type"), c.Query("root"), c.Query("path"))
 	if err != nil {
 		respondError(c, err)
 		return

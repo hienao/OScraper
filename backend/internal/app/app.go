@@ -54,13 +54,18 @@ func New(cfg *config.Config, db *gorm.DB, logs *logging.Manager, cipher *cryptou
 		return nil, err
 	}
 	connectionService := service.NewConnectionService(db, cipher, openListClient)
-	targetService := service.NewTargetService(db, cipher, openListClient, cfg.LocalMediaRoot)
+	roots := cfg.LocalMediaRoots
+	if len(roots) == 0 && cfg.LocalMediaRoot != "" {
+		roots = []string{cfg.LocalMediaRoot}
+	}
+	targetService := service.NewTargetService(db, cipher, openListClient, roots...)
 	targetService.SetMusicRoots(cfg.MusicMediaRoots)
 	tmdbClient := tmdb.NewClient()
 	aiClient := ai.NewClient()
 	settingService := service.NewSettingService(db, cipher, tmdbClient, aiClient)
 	recognitionService := service.NewAIRecognitionService(settingService, aiClient)
 	catalogService := service.NewCatalogServiceWithRuntime(db, cipher, openListClient, quota, cfg.LocalMediaRoot, cfg.ScanWorkers, cfg.ScanQueueSize, recognitionService)
+	catalogService.SetLocalRoots(cfg.LocalMediaRoots)
 	if err := catalogService.Start(); err != nil {
 		cancel()
 		return nil, err

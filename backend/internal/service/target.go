@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -77,25 +78,34 @@ type DirectoryLevel struct {
 }
 
 func NewTargetService(db *gorm.DB, cipher *cryptoutil.Cipher, client DirectoryBrowser, localRoots ...string) *TargetService {
-	localRoot := defaultLocalMediaRoot
-	if len(localRoots) > 0 {
-		localRoot = localRoots[0]
-	}
 	return &TargetService{
 		targets: repository.NewTargetRepository(db), connections: repository.NewConnectionRepository(db),
 		audit: repository.NewAuditRepository(db), jobs: repository.NewJobRepository(db),
 		batches: repository.NewBatchRepository(db), cipher: cipher, client: client,
-		local: newLocalStorage(localRoot), musicGuard: music.NewAccessGuard([]string{"/music", "/media/music"}),
+		local: configuredStorage("", localRoots), musicGuard: music.NewAccessGuard([]string{"/music", "/media/music"}),
 	}
 }
 
 func (s *TargetService) SetMusicRoots(roots []string) { s.musicGuard = music.NewAccessGuard(roots) }
 
-func (s *TargetService) storage(t *model.ScrapeTarget) *localStorage {
-	if t.LibraryType == "music" {
-		return newLocalStorage(t.RootPath)
+func (s *TargetService) roots(kind string) []string {
+	switch kind {
+	case "music":
+		return s.musicGuard.Roots()
+	case "movie", "tv", "anime", "":
+		return s.local.roots
 	}
-	return s.local
+	return nil
+}
+
+func (s *TargetService) storage(kind, path string) (*localStorage, error) {
+	if kind == "music" {
+		if _, err := s.musicGuard.Authorize(path, true); err != nil {
+			return nil, Forbidden("music.path_not_allowed", err.Error())
+		}
+		return newLocalStorage(path), nil
+	}
+	return s.local.forPath(path)
 }
 
 func (s *TargetService) Get(id uint) (*TargetResponse, error) {
@@ -142,7 +152,7 @@ func (s *TargetService) Create(ctx context.Context, actorID uint, request SaveTa
 	}
 	target := &model.ScrapeTarget{
 		SourceType: source, ConnectionID: connectionID, Name: strings.TrimSpace(request.Name), RootPath: rootPath,
-		LibraryType: strings.ToLower(request.LibraryType), RenameEnabled: request.RenameEnabled, Enabled: request.Enabled,
+		LibraryType: strings.ToLower(strings.TrimSpace(request.LibraryType)), RenameEnabled: request.RenameEnabled, Enabled: request.Enabled,
 	}
 	if err := s.targets.Create(target); err != nil {
 		return nil, Internal("target.create_failed", "Failed to create scrape target", err)
@@ -168,7 +178,7 @@ func (s *TargetService) Update(ctx context.Context, id, actorID uint, request Sa
 	target.ConnectionID = connectionID
 	target.Name = strings.TrimSpace(request.Name)
 	target.RootPath = rootPath
-	target.LibraryType = strings.ToLower(request.LibraryType)
+	target.LibraryType = strings.ToLower(strings.TrimSpace(request.LibraryType))
 	target.RenameEnabled = request.RenameEnabled
 	target.Enabled = request.Enabled
 	if err := s.targets.Update(target); err != nil {
@@ -284,14 +294,9 @@ func (s *TargetService) validate(ctx context.Context, request SaveTargetCommand,
 		source = "openlist"
 	}
 	if source == "local" {
-		storage := s.local
-		if libraryType == "music" {
-			root, err := s.musicGuard.Authorize(request.RootPath, true)
-			if err != nil {
-				return "", nil, "", "", Forbidden("music.path_not_allowed", err.Error())
-			}
-			request.RootPath = root
-			storage = newLocalStorage(root)
+		storage, err := s.storage(libraryType, request.RootPath)
+		if err != nil {
+			return "", nil, "", "", err
 		}
 		rootPath, normalizeErr := storage.Normalize(request.RootPath)
 		if normalizeErr != nil {
@@ -351,18 +356,46 @@ func (s *TargetService) validate(ctx context.Context, request SaveTargetCommand,
 	return source, &connectionID, connection.Name, rootPath, nil
 }
 
-func (s *TargetService) LocalStatus() LocalStorageStatus { return s.local.Status() }
+type LocalRootsStatus struct {
+	LocalStorageStatus
+	VideoRoots []LocalStorageStatus `json:"video_roots"`
+	MusicRoots []LocalStorageStatus `json:"music_roots"`
+}
+
+func rootStatuses(roots []string) []LocalStorageStatus {
+	result := make([]LocalStorageStatus, 0, len(roots))
+	for _, root := range roots {
+		result = append(result, newLocalStorage(root).Status())
+	}
+	return result
+}
+
+func (s *TargetService) LocalStatus() LocalRootsStatus {
+	video := rootStatuses(s.local.roots)
+	return LocalRootsStatus{LocalStorageStatus: video[0], VideoRoots: video, MusicRoots: rootStatuses(s.musicGuard.Roots())}
+}
 
 func (s *TargetService) BrowseLocal(ctx context.Context, requestedPath string) (*DirectoryLevel, error) {
-	path := strings.TrimSpace(requestedPath)
-	if path == "" {
-		path = s.local.root
+	return s.BrowseRoot(ctx, "movie", s.local.root, requestedPath)
+}
+
+func (s *TargetService) BrowseRoot(ctx context.Context, kind, root, path string) (*DirectoryLevel, error) {
+	roots := s.roots(kind)
+	if root == "" && len(roots) > 0 {
+		root = roots[0]
 	}
-	normalized, err := s.local.Normalize(path)
+	if !slices.Contains(roots, root) {
+		return nil, Forbidden("local.path_outside_root", "Unauthorized local root")
+	}
+	storage := newLocalStorage(root)
+	if path == "" {
+		path = root
+	}
+	normalized, err := storage.Normalize(path)
 	if err != nil {
 		return nil, err
 	}
-	entries, err := s.local.ListDirectory(ctx, normalized, false)
+	entries, err := storage.ListDirectory(ctx, normalized, false)
 	if err != nil {
 		return nil, err
 	}
@@ -370,24 +403,27 @@ func (s *TargetService) BrowseLocal(ctx context.Context, requestedPath string) (
 	for _, entry := range entries {
 		nodes = append(nodes, DirectoryNode{Name: entry.Name, Path: entry.Path, IsDir: entry.IsDir, Size: entry.Size, Modified: entry.Modified})
 	}
-	return &DirectoryLevel{RootPath: s.local.root, Path: normalized, Entries: nodes}, nil
+	return &DirectoryLevel{RootPath: storage.root, Path: normalized, Entries: nodes}, nil
 }
 
 func (s *TargetService) normalizeTargetPath(target *model.ScrapeTarget, value string) (string, error) {
 	if sourceType(target) == "local" {
-		if target.LibraryType == "music" {
-			if _, err := s.musicGuard.Authorize(target.RootPath, true); err != nil {
-				return "", Forbidden("music.path_not_allowed", err.Error())
-			}
+		storage, err := s.storage(target.LibraryType, target.RootPath)
+		if err != nil {
+			return "", err
 		}
-		return s.storage(target).Normalize(value)
+		return storage.Normalize(value)
 	}
 	return openlist.NormalizeRemotePath(value)
 }
 
 func (s *TargetService) listTargetDirectoryForBrowse(ctx context.Context, target *model.ScrapeTarget, path string, refresh bool) (openlist.DirectoryListing, error) {
 	if sourceType(target) == "local" {
-		entries, err := s.storage(target).ListDirectory(ctx, path, false)
+		storage, err := s.storage(target.LibraryType, target.RootPath)
+		if err != nil {
+			return openlist.DirectoryListing{}, err
+		}
+		entries, err := storage.ListDirectory(ctx, path, false)
 		return openlist.DirectoryListing{Entries: entries}, err
 	}
 	connection, err := s.requireTargetConnection(target)

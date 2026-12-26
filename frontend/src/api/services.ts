@@ -1,5 +1,5 @@
 import { apiRequest } from './client'
-import type { APIRequestLog, ApplicationLog, AuditLog, ConnectionTestResult, CreateConnectionInput, DirectoryLevel, JobRecordSettings, JobStatus, LocalStorageStatus, LogCleanupStats, LogSettings, LogType, MediaCandidate, OpenListConnection, Page, ScanRun, ScrapeBatchRun, ScrapeJob, ScrapeJobOperation, ScrapePreview, ScrapingSettings, ScrapingSettingsInput, ScrapeTarget, TargetInput, TMDBSearchResult, TokenResponse, UpdateConnectionInput, User } from './types'
+import type { APIRequestLog, ApplicationLog, AuditLog, ConnectionTestResult, CreateConnectionInput, DirectoryLevel, JobRecordSettings, JobStatus, LibraryType, LocalStorageStatus, LogCleanupStats, LogSettings, LogType, MediaCandidate, OpenListConnection, Page, ScanRun, ScrapeBatchRun, ScrapeJob, ScrapeJobOperation, ScrapePreview, ScrapingSettings, ScrapingSettingsInput, ScrapeTarget, TargetInput, TMDBSearchResult, TokenResponse, UpdateConnectionInput, User } from './types'
 
 export const authApi = {
   login: (body: { username: string; password: string }) => apiRequest<TokenResponse>('/api/auth/login', { method: 'POST', body, auth: false }),
@@ -55,8 +55,9 @@ export const targetApi = {
 }
 
 export const localStorageApi = {
-  status: () => apiRequest<LocalStorageStatus>('/api/local-storage/status'),
-  tree: (path?: string) => apiRequest<DirectoryLevel>(`/api/local-storage/tree${path ? `?${new URLSearchParams({ path })}` : ''}`),
+  status: () => apiRequest<LocalStorageStatus & { video_roots: LocalStorageStatus[]; music_roots: LocalStorageStatus[] }>('/api/local-storage/status'),
+  tree: (library_type: LibraryType, root: string, path: string, signal: AbortSignal) =>
+    apiRequest<DirectoryLevel>(`/api/local-storage/tree?${new URLSearchParams({ library_type, root, path })}`, { signal }),
 }
 
 export const settingsApi = {

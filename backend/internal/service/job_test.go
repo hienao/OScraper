@@ -355,7 +355,7 @@ func TestLocalJobRenamesMediaAndWritesMetadata(t *testing.T) {
 	_ = db.Create(&preview).Error
 	inspector := stubCandidateInspector{inspection: &CandidateInspection{Candidate: &candidate, Fingerprint: candidate.Fingerprint}}
 	cipher, _ := cryptoutil.New("0123456789abcdef0123456789abcdef")
-	cfg := &config.Config{SQLitePath: filepath.Join(root, "db.sqlite"), LocalMediaRoot: root, JobWorkDir: filepath.Join(root, "jobs"), ScrapeWorkers: 1, ScrapeQueueSize: 2, MaxImageBytes: 2 << 20}
+	cfg := &config.Config{SQLitePath: filepath.Join(root, "db.sqlite"), LocalMediaRoot: t.TempDir(), LocalMediaRoots: []string{t.TempDir(), root}, JobWorkDir: filepath.Join(root, "jobs"), ScrapeWorkers: 1, ScrapeQueueSize: 2, MaxImageBytes: 2 << 20}
 	service, err := NewJobService(db, cfg, cipher, &memoryOpenList{}, inspector, NewConnectionQuota())
 	if err != nil {
 		t.Fatal(err)

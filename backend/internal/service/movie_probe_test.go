@@ -103,7 +103,7 @@ func TestMovieProbeScopeCacheAndFallback(t *testing.T) {
 	root := t.TempDir()
 	target := &model.ScrapeTarget{SourceType: "openlist", RootPath: root}
 	candidate := &model.MediaCandidate{Path: root, Kind: "movie"}
-	p := newMovieProbe(newLocalStorage(root))
+	p := newMovieProbe(configuredStorage("", []string{t.TempDir(), root}))
 	var calls atomic.Int32
 	p.run = func(ctx context.Context, f *os.File) *MovieStreams {
 		calls.Add(1)
@@ -192,6 +192,7 @@ func TestLocalMovieRealPreview(t *testing.T) {
 	provider := &stubTMDBCatalog{detail: &tmdb.Detail{ID: 75656, Title: "惊天魔盗团", Year: 2013}}
 	fixture, db := newPreviewTestService(t, provider)
 	catalog := NewCatalogServiceWithLocalRoot(db, nil, nil, nil, root)
+	catalog.SetLocalRoots([]string{t.TempDir(), root})
 	service := NewPreviewService(db, fixture.settings, provider, catalog)
 	entries, err := catalog.local.ListDirectory(t.Context(), dir, false)
 	if err != nil {

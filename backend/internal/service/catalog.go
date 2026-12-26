@@ -641,6 +641,10 @@ func fingerprint(entries []openlist.DirectoryEntry) string {
 	return "sha256:" + hex.EncodeToString(hash[:])
 }
 
+func (s *CatalogService) SetLocalRoots(roots []string) {
+	s.local = configuredStorage(s.local.root, roots)
+}
+
 func (s *CatalogService) scanSource(targetID uint) (*model.ScrapeTarget, *catalogSource, error) {
 	target, err := s.requireTarget(targetID)
 	if err != nil {
@@ -650,7 +654,14 @@ func (s *CatalogService) scanSource(targetID uint) (*model.ScrapeTarget, *catalo
 		return nil, nil, Conflict("scan.target_disabled", "Scrape target is disabled")
 	}
 	if sourceType(target) == "local" {
-		return target, &catalogSource{local: s.local}, nil
+		if target.LibraryType == "music" {
+			return nil, nil, BadRequest("target.invalid_library_type", "Use music scanning")
+		}
+		storage, err := s.local.forPath(target.RootPath)
+		if err != nil {
+			return nil, nil, err
+		}
+		return target, &catalogSource{local: storage}, nil
 	}
 	if target.ConnectionID == nil || *target.ConnectionID == 0 {
 		return nil, nil, Internal("target.connection_failed", "OpenList target has no connection", nil)

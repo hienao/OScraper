@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"testing"
@@ -37,11 +38,14 @@ func TestLocalMusicTargetLifecycle(t *testing.T) {
 	sqlDB, _ := db.DB()
 	defer sqlDB.Close()
 	serviceTargets := service.NewTargetService(db, nil, nil, filepath.Join(tmp, "media"))
-	serviceTargets.SetMusicRoots([]string{root})
+	roots := []string{filepath.Join(tmp, "missing"), root}
+	serviceTargets.SetMusicRoots(roots)
 	targets := NewTargetHandler(serviceTargets)
-	h := NewMusicHandler(db, []string{root})
+	h := NewMusicHandler(db, roots)
 	h.providers = nil // no network
 	r := gin.New()
+	r.GET("/tree", targets.BrowseLocal)
+	r.GET("/status", targets.LocalStatus)
 	r.POST("/targets", targets.Create)
 	r.DELETE("/targets/:id", targets.Delete)
 	r.POST("/targets/:id/scans", h.ScanTarget)
@@ -63,6 +67,15 @@ func TestLocalMusicTargetLifecycle(t *testing.T) {
 			t.Fatal(err)
 		}
 		return result.Data
+	}
+	if len(call("GET", "/status", nil, 200)["music_roots"].([]any)) != 2 {
+		t.Fatal("missing music roots")
+	}
+	query := "&root=" + url.QueryEscape(root) + "&path=" + url.QueryEscape(root)
+	call("GET", "/tree?library_type=movie"+query, nil, 403)
+	level := call("GET", "/tree?library_type=music"+query, nil, 200)
+	if level["root_path"] != root || level["path"] != root {
+		t.Fatal(level)
 	}
 	input := gin.H{"name": "Music", "source_type": "local", "library_type": "music", "root_path": tmp, "enabled": true, "rename_enabled": true}
 	call("POST", "/targets", input, 403)
