@@ -27,7 +27,8 @@ export interface MusicScan {
   id: string
   target_id: number
   status: string
-  tracks?: { id: number; path: string; title?: string; artist?: string }[]
+  tracks?: { id: number; path: string; title?: string; artist?: string; album?: string; codec?: string; provider?: string; Confidence?: number }[]
+  created_at?: string
   error?: string
 }
 
@@ -51,7 +52,8 @@ export const targetApi = {
   cancelBatch: (id: number, batchId: number) => apiRequest<ScrapeBatchRun>(`/api/scrape-targets/${id}/batches/${batchId}/cancel`, { method: 'POST' }),
   musicScan: (id: number) => apiRequest<MusicScan>(`/api/scrape-targets/${id}/music/scans`, { method: 'POST' }),
   musicScanResult: (id: number, scanId: string) => apiRequest<MusicScan>(`/api/scrape-targets/${id}/music/scans/${scanId}`),
-  musicLatestScan: (id: number) => apiRequest<MusicScan | null>(`/api/scrape-targets/${id}/music/scans`),
+  // The server omits data when no scan exists. Query results must not be undefined.
+  musicLatestScan: async (id: number) => (await apiRequest<MusicScan | null | undefined>(`/api/scrape-targets/${id}/music/scans`)) ?? null,
 }
 
 export const localStorageApi = {
