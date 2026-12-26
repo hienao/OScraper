@@ -17,7 +17,7 @@ func Open(cfg *config.Config) (*gorm.DB, error) {
 	if err := os.MkdirAll(filepath.Dir(cfg.SQLitePath), 0o755); err != nil {
 		return nil, err
 	}
-	db, err := gorm.Open(sqlite.Open(cfg.SQLitePath), gormConfig)
+	db, err := gorm.Open(sqlite.Open(cfg.SQLitePath+"?_foreign_keys=on"), gormConfig)
 	if err != nil {
 		return nil, err
 	}
@@ -60,6 +60,18 @@ func applyMigrations(db *gorm.DB) error {
 		}},
 		{version: 5, name: "batch_scrape_runtime", apply: func(tx *gorm.DB) error {
 			return tx.AutoMigrate(&model.ScrapeBatchRun{}, &model.ScrapeBatchItem{}, &model.MusicTrack{})
+		}},
+		{version: 6, name: "music_target_links", apply: func(tx *gorm.DB) error {
+			// Older v5 installations may lack the table or contain unlinked tracks.
+			if tx.Migrator().HasColumn(&model.MusicTrack{}, "target_id") {
+				if err := tx.Migrator().AlterColumn(&model.MusicTrack{}, "TargetID"); err != nil {
+					return err
+				}
+				if err := tx.Exec("UPDATE music_tracks SET target_id = NULL WHERE target_id NOT IN (SELECT id FROM scrape_targets)").Error; err != nil {
+					return err
+				}
+			}
+			return tx.AutoMigrate(&model.MusicTrack{})
 		}},
 	}
 	for _, migration := range migrations {

@@ -23,6 +23,14 @@ export const connectionApi = {
   rotateToken: (id: number, token: string) => apiRequest<OpenListConnection>(`/api/openlist-connections/${id}/rotate-token`, { method: 'POST', body: { token } }),
 }
 
+export interface MusicScan {
+  id: string
+  target_id: number
+  status: string
+  tracks?: { id: number; path: string; title?: string; artist?: string }[]
+  error?: string
+}
+
 export const targetApi = {
   list: () => apiRequest<ScrapeTarget[]>('/api/scrape-targets'),
   create: (body: TargetInput) => apiRequest<ScrapeTarget>('/api/scrape-targets', { method: 'POST', body }),
@@ -41,6 +49,9 @@ export const targetApi = {
   startBatch: (id: number, body: { scan_id: number; include_scraped?: boolean }) => apiRequest<ScrapeBatchRun>(`/api/scrape-targets/${id}/batches`, { method: 'POST', body }),
   batchResult: (id: number, batchId: number) => apiRequest<ScrapeBatchRun>(`/api/scrape-targets/${id}/batches/${batchId}`),
   cancelBatch: (id: number, batchId: number) => apiRequest<ScrapeBatchRun>(`/api/scrape-targets/${id}/batches/${batchId}/cancel`, { method: 'POST' }),
+  musicScan: (id: number) => apiRequest<MusicScan>(`/api/scrape-targets/${id}/music/scans`, { method: 'POST' }),
+  musicScanResult: (id: number, scanId: string) => apiRequest<MusicScan>(`/api/scrape-targets/${id}/music/scans/${scanId}`),
+  musicLatestScan: (id: number) => apiRequest<MusicScan | null>(`/api/scrape-targets/${id}/music/scans`),
 }
 
 export const localStorageApi = {

@@ -236,15 +236,12 @@ docker compose logs --tail=200 oscraper
 
 OScraper 的原创源代码和文档采用 [知识共享 署名—禁止演绎 4.0 国际许可证](LICENSE)（`CC-BY-ND-4.0`）。在保留署名的前提下，允许复制和重新分发未经修改的原始内容，包括商业用途；禁止分发经过修改、改编或二次开发的版本。第三方组件仍遵循各自的许可证。
 
-## 音乐阶段说明
-
-音乐端点为 `/api/music/preview`、`/api/music/execute`、`/api/music/providers` 和 `/api/music/artwork`。预览计划默认 24 小时有效，执行必须显式确认，检测到 CUE 会阻断，OpenList/HTTP 目标始终只读，目标冲突不会覆盖。当前内置 MusicBrainz 与 Cover Art Archive，网易云和 QQ 适配器默认关闭，启用时需要管理员提供稳定 HTTP API URL。歌词仅接受来源明确的外挂 LRC，项目不会伪造歌词，用户需自行确认内容授权。
-
-标签写入依赖格式专用后端，当前执行闭环安全完成备份和重命名，并明确返回标签写入后端未安装提示。该限制不会影响只读扫描、候选匹配、计划预览和回滚备份。
-
-
-MP3、FLAC、M4A/MP4 已支持常用标签和封面写入，执行后会重新读取关键字段校验。OGG/Opus/WAV 仍安全限制为扫描和重命名。FLAC 保留既有 Vorbis 评论并写入 METADATA_BLOCK_PICTURE，M4A 保留未知 atom。
-
 ### 音乐根目录与安全限制
 
 音乐扫描使用逗号分隔的 `MUSIC_MEDIA_ROOTS`，默认值为 `/media/music,/music`。Compose 将 `MUSIC_HOST_DIR` 挂载到 `/music`，设置宿主机音乐目录后可通过 `GET /api/music/roots` 获取允许根。根外路径、远程 URL 和符号链接逃逸会返回 `music.path_not_allowed` 或 `music.remote_read_only`。MP3、FLAC、M4A 标签写入和重命名必须位于允许根且容器用户可写，执行前会再次校验预览路径。
+
+### 音乐目标
+
+在刮削目标中选择本地目录和音乐（`library_type=music`），填写容器路径，例如 `/music`。点击“扫描音乐”，然后打开音乐处理页面，检查预览并确认执行。重命名需先在目标上启用。MP3、FLAC、M4A 支持标签写入，OGG、Opus、WAV 仅支持扫描和重命名。OpenList 音乐目标只读，暂不支持远程音乐扫描。
+
+`POST /api/scrape-targets/:id/music/scans` 启动扫描，同一路径的 GET 返回最近结果。向 `/api/music/preview` 和 `/api/music/execute` 发送相同的 `target_id`，执行时还需 `plan_id` 和 `confirm: true`。无目标 ID 的旧版 `/music` 入口和 `/api/music/*` 路径模式继续受根目录校验保护。计划最长有效 24 小时，服务重启后需重新预览。

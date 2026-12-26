@@ -221,6 +221,7 @@ export function TargetsPage() {
 
   const enabledConnections = (connections.data ?? []).filter((connection) => connection.enabled)
   const selectedConnection = connections.data?.find((connection) => connection.id === form.connection_id)
+  const musicLocal = form.library_type === 'music' && form.source_type === 'local'
   const localRoot = localStatus.data?.root ?? '/media'
 
   function openCreate() {
@@ -301,7 +302,7 @@ export function TargetsPage() {
 
   function changeSource(source: SourceType) {
     const connection = enabledConnections[0]
-    setForm({ ...form, source_type: source, connection_id: source === 'openlist' ? connection?.id : undefined, root_path: source === 'local' ? localRoot : normalizeRemotePath(connection?.base_path ?? '/') })
+    setForm({ ...form, source_type: source, connection_id: source === 'openlist' ? connection?.id : undefined, root_path: source === 'local' ? (form.library_type === 'music' ? '/music' : localRoot) : normalizeRemotePath(connection?.base_path ?? '/') })
   }
 
   function changeConnection(connectionID: number) {
@@ -377,7 +378,8 @@ export function TargetsPage() {
               <p className="mt-4 break-all rounded-xl bg-neutral-50 p-3 font-mono text-xs dark:bg-neutral-900">{target.root_path}</p>
               <div className="mt-3 flex flex-wrap gap-2 text-xs"><Badge variant="outline">{t(`targets.source.${target.source_type}`)}</Badge><Badge variant="outline">{t(`targets.${target.library_type}`)}</Badge>{target.rename_enabled && <Badge variant="outline">{t('targets.rename')}</Badge>}</div>
               <div className="mt-5 flex flex-wrap gap-2">
-                <Button size="sm" className="gap-2" disabled={!target.enabled || (scanActive && scanTarget?.id === target.id)} onClick={() => startScan(target)}><Refresh size={15} />{scanActive && scanTarget?.id === target.id ? t('targets.scanning') : t('targets.scan')}</Button>
+                {target.library_type === 'music' ? <MusicActions target={target} /> :
+                <Button size="sm" className="gap-2" disabled={!target.enabled || (scanActive && scanTarget?.id === target.id)} onClick={() => startScan(target)}><Refresh size={15} />{scanActive && scanTarget?.id === target.id ? t('targets.scanning') : t('targets.scan')}</Button>}
                 <Button size="sm" variant="outline" className="gap-2" onClick={() => openBrowser(target)}><Package size={15} />{t('targets.browse')}</Button>
                 <Button size="sm" variant="outline" className="gap-2" onClick={() => openEdit(target)}><Settings size={15} />{t('common.edit')}</Button>
                 <Button size="sm" variant="outline" className="gap-2 text-red-700 dark:text-red-300" disabled={remove.isPending} onClick={() => { if (window.confirm(t('targets.deleteConfirm', { name: target.name }))) remove.mutate(target.id) }}><Trash size={15} />{t('common.remove')}</Button>
@@ -391,8 +393,9 @@ export function TargetsPage() {
         <FormField label={t('targets.name')}><Input value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} placeholder={t('targets.placeholderName')} required maxLength={100} /></FormField>
         <FormField label={t('targets.sourceType')}><AppSelect value={form.source_type} onValueChange={(value) => changeSource(value as SourceType)} ariaLabel={t('targets.sourceType')} options={[{ value: 'openlist', label: t('targets.source.openlist'), disabled: enabledConnections.length === 0 }, { value: 'local', label: t('targets.source.local') }]} /></FormField>
         {form.source_type === 'openlist' && <FormField label={t('targets.connection')}><AppSelect value={String(form.connection_id ?? '')} onValueChange={(value) => changeConnection(Number(value))} ariaLabel={t('targets.connection')} options={(connections.data ?? []).map((connection) => ({ value: String(connection.id), label: connection.name, disabled: !connection.enabled }))} /></FormField>}
-        <FormField label={t('targets.rootPath')} description={form.source_type === 'local' && localStatus.data ? localStatusDescription(localStatus.data, t) : undefined}><div className="flex gap-2"><Input value={form.root_path} readOnly required /><Button type="button" variant="outline" disabled={form.source_type === 'openlist' && !form.connection_id} onClick={form.source_type === 'local' ? openLocalBrowser : openRemoteBrowser}>{t('targets.choose')}</Button></div></FormField>
-        <FormField label={t('targets.libraryType')}><AppSelect value={form.library_type} onValueChange={(library_type) => setForm({ ...form, library_type: library_type as LibraryType })} ariaLabel={t('targets.libraryType')} options={(['movie', 'tv', 'anime'] as LibraryType[]).map((type) => ({ value: type, label: t(`targets.${type}`) }))} /></FormField>
+        <FormField label={t('targets.rootPath')} description={musicLocal ? 'MUSIC_MEDIA_ROOTS · /music' : form.source_type === 'local' && localStatus.data ? localStatusDescription(localStatus.data, t) : undefined}><div className="flex gap-2"><Input value={form.root_path} readOnly={!musicLocal} onChange={e => setForm({ ...form, root_path: e.target.value })} required /><Button type="button" variant="outline" disabled={form.source_type === 'openlist' && !form.connection_id} onClick={form.source_type === 'local' ? openLocalBrowser : openRemoteBrowser}>{t('targets.choose')}</Button></div></FormField>
+        <FormField label={t('targets.libraryType')}><AppSelect value={form.library_type} onValueChange={(library_type) => setForm({ ...form, library_type: library_type as LibraryType,
+          root_path: form.source_type !== 'local' ? form.root_path : library_type === 'music' ? '/music' : musicLocal ? localRoot : form.root_path })} ariaLabel={t('targets.libraryType')} options={(['movie', 'tv', 'anime', 'music'] as LibraryType[]).map((type) => ({ value: type, label: t(`targets.${type}`) }))} /></FormField>
         <CheckboxField checked={form.rename_enabled} onCheckedChange={(rename_enabled) => setForm({ ...form, rename_enabled })} label={t('targets.rename')} description={t('targets.renameWarning')} />
         {editing && <CheckboxField checked={form.enabled} onCheckedChange={(enabled) => setForm({ ...form, enabled })} label={t('targets.enabled')} />}
       </AppDialog>
@@ -530,4 +533,32 @@ export function TargetsPage() {
       </AppDialog>}
     </div>
   )
+}
+
+function MusicActions({ target }: { target: ScrapeTarget }) {
+  const navigate = useNavigate()
+  const client = useQueryClient()
+  const remote = target.source_type === 'openlist'
+  const key = ['music-scan', target.id]
+  const latest = useQuery({
+    queryKey: key, queryFn: () => targetApi.musicLatestScan(target.id), enabled: !remote,
+    refetchInterval: q => q.state.data?.status === 'running' ? 1000 : false,
+  })
+  const start = useMutation({
+    mutationFn: () => targetApi.musicScan(target.id),
+    onMutate: () => client.cancelQueries({ queryKey: key }),
+    onSuccess: scan => client.setQueryData(key, scan),
+  })
+  const scan = latest.data
+  const busy = start.isPending || scan?.status === 'running'
+  const error = start.error || latest.error
+  return <>
+    <Button size="sm" disabled={!target.enabled || remote || busy} onClick={() => start.mutate()}>
+      <Refresh size={15} />{busy ? '扫描音乐…' : '扫描音乐'}
+    </Button>
+    {remote ? <span>远程音乐扫描暂不支持，仅限只读</span> :
+      <Button size="sm" variant="outline" disabled={!target.enabled} onClick={() => navigate(`/music?target_id=${target.id}`)}>打开音乐处理</Button>}
+    {error && <Message variant="error">{error.message}</Message>}
+    {scan && <span className="w-full text-xs">{scan.status} · {scan.tracks?.length ?? 0} 首 {scan.error}</span>}
+  </>
 }

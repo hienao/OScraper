@@ -48,8 +48,8 @@ func TestOpenAppliesInitialMigrationIdempotently(t *testing.T) {
 		if err := db.Model(&model.SchemaMigration{}).Count(&migrations).Error; err != nil {
 			t.Fatal(err)
 		}
-		if migrations != 5 {
-			t.Fatalf("expected five applied migrations, got %d", migrations)
+		if migrations != 6 {
+			t.Fatalf("expected six applied migrations, got %d", migrations)
 		}
 		sqlDB, err := db.DB()
 		if err != nil {
@@ -89,7 +89,31 @@ func TestLocalSourceMigrationUpgradesExistingOpenListTargets(t *testing.T) {
 	if err := db.Model(&model.SchemaMigration{}).Count(&migrations).Error; err != nil {
 		t.Fatal(err)
 	}
-	if migrations != 5 {
+	if migrations != 6 {
 		t.Fatalf("expected all migrations after upgrade, got %d", migrations)
+	}
+}
+
+func TestMusicMigrationRetainsLegacyTracks(t *testing.T) {
+	db, err := Open(&config.Config{SQLitePath: filepath.Join(t.TempDir(), "upgrade.db")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB, _ := db.DB()
+	defer sqlDB.Close()
+	for _, statement := range []string{"DELETE FROM schema_migrations WHERE version=6", "DROP TABLE music_tracks", "CREATE TABLE music_tracks (id integer PRIMARY KEY,target_id integer NOT NULL,path text NOT NULL)", "INSERT INTO music_tracks VALUES (1,0,'old.mp3')"} {
+		if err := db.Exec(statement).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := applyMigrations(db); err != nil {
+		t.Fatal(err)
+	}
+	var track model.MusicTrack
+	if err := db.First(&track).Error; err != nil || track.TargetID != nil || track.Path != "old.mp3" {
+		t.Fatal(track, err)
+	}
+	if !db.Migrator().HasIndex(&track, "TargetID") || !db.Migrator().HasConstraint(&track, "Target") {
+		t.Fatal("missing target index or foreign key")
 	}
 }

@@ -243,3 +243,9 @@ OScraper's original source code and documentation are licensed under the [Creati
 ### Music roots and safety
 
 Music scanning uses `MUSIC_MEDIA_ROOTS`, a comma-separated list of container paths. Its default is `/media/music,/music`. Compose mounts `MUSIC_HOST_DIR` at `/music`; set it to your host library, then use `GET /api/music/roots` to obtain selectable roots. Paths outside configured roots, remote URLs, and symlink escapes return `music.path_not_allowed` or `music.remote_read_only`. MP3, FLAC, and M4A tag writes and renames require authorized local paths and write permission, and preview paths are checked again before execution.
+
+### Music targets
+
+In Scrape Targets, select a local directory and Music (`library_type=music`). Enter the container path, such as `/music`. Scan the target, open music processing, review the preview and confirm execution. Enable renaming on the target before requesting it. MP3, FLAC and M4A support tag writes. OGG, Opus and WAV support scanning and renaming only. OpenList music targets are read-only. Remote music scanning is currently unavailable.
+
+`POST /api/scrape-targets/:id/music/scans` starts a scan. GET on the same path returns the latest result. Send the same `target_id` to `/api/music/preview` and `/api/music/execute`. Execution also requires `plan_id` and `confirm: true`. The legacy `/music` page without a target ID and path-based `/api/music/*` requests remain subject to the roots guard. Plans expire after 24 hours or on server restart.

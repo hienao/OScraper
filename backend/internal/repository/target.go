@@ -37,6 +37,13 @@ func (r *TargetRepository) DeleteWithCatalog(target *model.ScrapeTarget) error {
 		if err := tx.Where("target_id = ?", target.ID).Delete(&model.ScanRun{}).Error; err != nil {
 			return err
 		}
+		// Older test databases and installations may predate migration v5.
+		// Keep target deletion compatible until that migration has run.
+		if tx.Migrator().HasTable(&model.MusicTrack{}) {
+			if err := tx.Where("target_id = ?", target.ID).Delete(&model.MusicTrack{}).Error; err != nil {
+				return err
+			}
+		}
 		return tx.Delete(target).Error
 	})
 }

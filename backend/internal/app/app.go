@@ -55,6 +55,7 @@ func New(cfg *config.Config, db *gorm.DB, logs *logging.Manager, cipher *cryptou
 	}
 	connectionService := service.NewConnectionService(db, cipher, openListClient)
 	targetService := service.NewTargetService(db, cipher, openListClient, cfg.LocalMediaRoot)
+	targetService.SetMusicRoots(cfg.MusicMediaRoots)
 	tmdbClient := tmdb.NewClient()
 	aiClient := ai.NewClient()
 	settingService := service.NewSettingService(db, cipher, tmdbClient, aiClient)

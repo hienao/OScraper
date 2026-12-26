@@ -45,7 +45,7 @@ func New(cfg *config.Config, db *gorm.DB, logManager *logging.Manager, dependenc
 	jobHandler := handler.NewJobHandler(dependencies.Jobs, dependencies.JobRecords)
 	batchHandler := handler.NewBatchHandler(dependencies.Batches)
 	logHandler := handler.NewLogHandler(logManager, db, dependencies.Logs)
-	musicHandler := handler.NewMusicHandler(cfg.MusicMediaRoots)
+	musicHandler := handler.NewMusicHandler(db, cfg.MusicMediaRoots)
 
 	health := func(c *gin.Context) {
 		if dependencies.Health == nil {
@@ -101,6 +101,9 @@ func New(cfg *config.Config, db *gorm.DB, logManager *logging.Manager, dependenc
 			targets.GET("/:id/tree", targetHandler.Browse)
 			targets.GET("/:id/tree/children", targetHandler.Browse)
 			targets.POST("/:id/scans", catalogHandler.Scan)
+			targets.POST("/:id/music/scans", musicHandler.ScanTarget)
+			targets.GET("/:id/music/scans", musicHandler.GetScan)
+			targets.GET("/:id/music/scans/:scanId", musicHandler.GetScan)
 			targets.GET("/:id/scans/:scanId", catalogHandler.GetScan)
 			targets.GET("/:id/candidates", catalogHandler.Candidates)
 			targets.POST("/:id/previews", previewHandler.Create)
