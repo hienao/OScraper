@@ -123,7 +123,7 @@ func NewJobService(db *gorm.DB, cfg *config.Config, cipher *cryptoutil.Cipher, c
 	previews := repository.NewPreviewRepository(db)
 	targets := repository.NewTargetRepository(db)
 	audit := repository.NewAuditRepository(db)
-	local := newLocalStorage(cfg.LocalMediaRoot)
+	local := configuredStorage(cfg.LocalMediaRoot, cfg.LocalMediaRoots)
 	executor := &JobExecutor{
 		jobs: jobs, previews: previews, targets: targets, connections: repository.NewConnectionRepository(db), catalog: catalog,
 		audit: audit, cipher: cipher, client: client, quota: quota, workDir: workDir, maxImage: maxImage, local: local,
@@ -218,6 +218,16 @@ func (s *JobService) Submit(targetID, actorID uint, request SubmitJobCommand, id
 	if err != nil {
 		return nil, NotFound("target.not_found", "Scrape target not found")
 	}
+	var storage *localStorage
+	if sourceType(target) == "local" {
+		if target.LibraryType == "music" {
+			return nil, BadRequest("target.invalid_library_type", "Use music execution")
+		}
+		storage, err = s.local.forPath(target.RootPath)
+		if err != nil {
+			return nil, err
+		}
+	}
 	operations, err := buildJobOperations(plan)
 	if err != nil {
 		return nil, Internal("job.plan_failed", "Failed to build scrape operations", err)
@@ -231,11 +241,11 @@ func (s *JobService) Submit(targetID, actorID uint, request SubmitJobCommand, id
 		}
 		if sourceType(target) == "local" {
 			if operation.SourcePath != "" {
-				if _, normalizeErr := s.local.Normalize(operation.SourcePath); normalizeErr != nil {
+				if _, normalizeErr := storage.Normalize(operation.SourcePath); normalizeErr != nil {
 					return nil, normalizeErr
 				}
 			}
-			if _, normalizeErr := s.local.Normalize(operation.TargetPath); normalizeErr != nil {
+			if _, normalizeErr := storage.Normalize(operation.TargetPath); normalizeErr != nil {
 				return nil, normalizeErr
 			}
 		}
@@ -409,7 +419,7 @@ func (s *JobExecutor) Execute(ctx context.Context, jobID uint) {
 		job.SourceRoot = target.RootPath
 		_ = s.jobs.Save(job)
 	}
-	if sourceType(target) != jobSourceType(job) || target.RootPath != job.SourceRoot {
+	if (jobSourceType(job) == "local" && target.LibraryType == "music") || sourceType(target) != jobSourceType(job) || target.RootPath != job.SourceRoot {
 		s.fail(job, "job.source_changed", "Scrape target source changed after job submission", nil)
 		return
 	}
@@ -962,7 +972,8 @@ func (s *JobService) recordAudit(actorID uint, action string, job *model.ScrapeJ
 }
 
 func (s *JobExecutor) storageLock(job *model.ScrapeJob) *sync.Mutex {
-	key := "local:" + s.local.root
+	// Nested roots may share files, so serialize local mutations across roots.
+	key := "local"
 	if jobSourceType(job) == "openlist" {
 		key = "openlist:" + strconv.FormatUint(uint64(job.ConnectionID), 10)
 	}
@@ -979,10 +990,10 @@ func jobSourceType(job *model.ScrapeJob) string {
 
 func (s *JobExecutor) resolveJobSource(job *model.ScrapeJob) (*jobSource, error) {
 	if jobSourceType(job) == "local" {
-		if _, err := s.local.Normalize(job.SourceRoot); err != nil {
+		if _, err := s.local.forPath(job.SourceRoot); err != nil {
 			return nil, err
 		}
-		return &jobSource{local: s.local}, nil
+		return &jobSource{local: newLocalStorage(job.SourceRoot)}, nil
 	}
 	connection, err := s.connections.Find(job.ConnectionID)
 	if err != nil || !connection.Enabled {

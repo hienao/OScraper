@@ -11,8 +11,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
-	"unicode"
 
+	"oscraper/internal/mediapath"
 	"oscraper/internal/openlist"
 
 	"golang.org/x/sys/unix"
@@ -32,18 +32,40 @@ type LocalStorageStatus struct {
 	Groups     []int  `json:"groups"`
 }
 
-type localStorage struct{ root string }
+type localStorage struct {
+	root  string
+	roots []string
+}
+
+func configuredStorage(legacy string, roots []string) *localStorage {
+	if len(roots) == 0 {
+		return newLocalStorage(legacy)
+	}
+	return &localStorage{root: roots[0], roots: roots}
+}
+
+func (s *localStorage) forPath(path string) (*localStorage, error) {
+	var best *localStorage
+	for _, root := range s.roots {
+		candidate := newLocalStorage(root)
+		if _, err := candidate.Normalize(path); err == nil && (best == nil || len(root) > len(best.root)) {
+			best = candidate
+		}
+	}
+	if best == nil {
+		return nil, Forbidden("local.path_outside_root", "Path outside authorized local roots")
+	}
+	return best, nil
+}
 
 func newLocalStorage(root string) *localStorage {
-	root = strings.TrimSpace(root)
 	if root == "" {
 		root = defaultLocalMediaRoot
 	}
-	abs, err := filepath.Abs(filepath.Clean(root))
-	if err == nil {
-		root = abs
+	if mediapath.Valid(root) {
+		root = filepath.ToSlash(filepath.Clean(root))
 	}
-	return &localStorage{root: filepath.ToSlash(root)}
+	return &localStorage{root: root, roots: []string{root}}
 }
 
 func (s *localStorage) Status() LocalStorageStatus {
@@ -52,6 +74,9 @@ func (s *localStorage) Status() LocalStorageStatus {
 		groups = []int{}
 	}
 	status := LocalStorageStatus{Root: s.root, UID: os.Geteuid(), GID: os.Getegid(), Groups: groups}
+	if !mediapath.Valid(s.root) || !mediapath.Real(s.root) {
+		return status
+	}
 	info, err := os.Lstat(filepath.FromSlash(s.root))
 	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 		return status
@@ -59,10 +84,10 @@ func (s *localStorage) Status() LocalStorageStatus {
 	status.Mounted = true
 	directory, err := os.Open(filepath.FromSlash(s.root))
 	if err == nil {
-		status.Readable = true
+		status.Readable = unix.Access(s.root, unix.X_OK) == nil
 		_ = directory.Close()
 	}
-	status.Writable = unix.Access(filepath.FromSlash(s.root), unix.W_OK) == nil
+	status.Writable = unix.Access(filepath.FromSlash(s.root), unix.W_OK|unix.X_OK) == nil
 	var stat unix.Statfs_t
 	if err := unix.Statfs(filepath.FromSlash(s.root), &stat); err == nil {
 		status.FreeBytes = uint64(stat.Bavail) * uint64(stat.Bsize)
@@ -72,27 +97,26 @@ func (s *localStorage) Status() LocalStorageStatus {
 }
 
 func (s *localStorage) Normalize(raw string) (string, error) {
-	if raw == "" || strings.ContainsRune(raw, '\x00') || strings.Contains(raw, "\\") {
+	if !mediapath.Valid(s.root) || !mediapath.Valid(raw) {
 		return "", BadRequest("local.invalid_path", "Local media path is invalid")
 	}
-	for _, character := range raw {
-		if unicode.IsControl(character) {
-			return "", BadRequest("local.invalid_path", "Local media path contains control characters")
-		}
-	}
 	cleaned := filepath.Clean(filepath.FromSlash(raw))
-	if !filepath.IsAbs(cleaned) {
-		return "", BadRequest("local.invalid_path", "Local media path must be absolute")
-	}
 	root := filepath.FromSlash(s.root)
 	relative, err := filepath.Rel(root, cleaned)
 	if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
-		return "", Forbidden("local.path_outside_root", "Local media path is outside /media")
+		return "", Forbidden("local.path_outside_root", "Local media path is outside the selected root")
 	}
 	return filepath.ToSlash(cleaned), nil
 }
 
 func (s *localStorage) ListDirectory(ctx context.Context, rawPath string, _ bool) ([]openlist.DirectoryEntry, error) {
+	if len(s.roots) > 1 {
+		storage, err := s.forPath(rawPath)
+		if err != nil {
+			return nil, err
+		}
+		return storage.ListDirectory(ctx, rawPath, false)
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -273,7 +297,7 @@ func (s *localStorage) securePath(rawPath string, allowMissingLeaf bool) (string
 		parts = nil
 	}
 	rootInfo, err := os.Lstat(root)
-	if err != nil || !rootInfo.IsDir() || rootInfo.Mode()&os.ModeSymlink != 0 {
+	if err != nil || !mediapath.Real(root) || !rootInfo.IsDir() || rootInfo.Mode()&os.ModeSymlink != 0 {
 		return "", Conflict("local.not_mounted", "Local media root is not mounted as a real directory")
 	}
 	for index, part := range parts {
@@ -316,6 +340,9 @@ func mapLocalDirectoryError(code, message string, err error) error {
 	var serviceErr *Error
 	if (errors.As(err, &serviceErr) && serviceErr.Code == "local.path_unavailable") || errors.Is(err, fs.ErrNotExist) {
 		return NotFound("local.path_unavailable", "The directory does not exist. Please select a directory again")
+	}
+	if serviceErr != nil {
+		return serviceErr
 	}
 	return mapLocalFilesystemError(code, message, err)
 }

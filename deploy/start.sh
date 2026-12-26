@@ -73,11 +73,20 @@ mkdir -p /run/nginx /var/lib/nginx/logs
 chown -R app:app /run/nginx /var/lib/nginx
 
 run_groups="$(su-exec app:app id -G)"
-if ! su-exec app:app test -r /media; then
-  echo "Warning: /media is not readable by UID $PUID with groups $run_groups; set PUID/PGID or MEDIA_GID to match the host permissions" >&2
-elif ! su-exec app:app test -w /media; then
-  echo "Notice: /media is read-only for UID $PUID with groups $run_groups; local scans work but rename and metadata writes are disabled" >&2
-fi
+video_roots="${LOCAL_MEDIA_ROOTS:-${LOCAL_MEDIA_ROOT:-/media}}"
+music_roots="${MUSIC_MEDIA_ROOTS:-/media/music,/music}"
+printf '%s\n' "$video_roots,$music_roots" | tr ',' '\n' | while IFS= read -r media_root; do
+  media_root="$(printf '%s' "$media_root" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+  case "$media_root" in
+    /*) ;;
+    *) continue ;;
+  esac
+  if ! su-exec app:app test -d "$media_root" || ! su-exec app:app test -r "$media_root"; then
+    echo "Warning: $media_root is unavailable to UID $PUID with groups $run_groups. Check mounts and permissions." >&2
+  elif ! su-exec app:app test -w "$media_root"; then
+    echo "Notice: $media_root is read-only for UID $PUID with groups $run_groups." >&2
+  fi
+done
 
 echo "Starting OScraper as UID $PUID with groups $run_groups and umask $UMASK"
 su-exec app:app nginx -e /cache/logs/nginx/error.log

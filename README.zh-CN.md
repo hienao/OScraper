@@ -72,6 +72,9 @@ services:
       TZ: ${TZ:-UTC}
       PUID: ${PUID:-1000}
       PGID: ${PGID:-1000}
+      LOCAL_MEDIA_ROOT: ${LOCAL_MEDIA_ROOT:-/media}
+      LOCAL_MEDIA_ROOTS: "${LOCAL_MEDIA_ROOTS:-}"
+      MUSIC_MEDIA_ROOTS: ${MUSIC_MEDIA_ROOTS:-/media/music,/music}
       UMASK: "${UMASK:-002}"
       SCRAPE_WORKERS: ${SCRAPE_WORKERS:-2}
       SCAN_WORKERS: ${SCAN_WORKERS:-1}
@@ -79,6 +82,7 @@ services:
       - oscraper-data:/data
       - oscraper-cache:/cache
       - ${HOST_MEDIA_DIR:-./media}:/media
+      - ${MUSIC_HOST_DIR:-./music}:/music
     restart: unless-stopped
 
 volumes:
@@ -110,6 +114,7 @@ UMASK=002
 
 # 暴露给本地刮削目标的宿主机目录，在容器内对应 /media。
 HOST_MEDIA_DIR=./media
+MUSIC_HOST_DIR=./music
 
 # 可选的有界 Worker 数量，有效范围为 1-4。
 SCRAPE_WORKERS=2
@@ -151,7 +156,7 @@ http://localhost:3113/api/health/ready
 2. 使用 OpenList 时，打开**连接**，填写服务地址和 Token，设置账号根目录并验证连接。
 3. 打开**刮削目标**，创建电影、电视剧或动漫目标：
    - 选择 OpenList 连接及其允许根目录下的目录；或
-   - 选择**本地目录**及 `/media` 下的目录。
+   - 选择**本地目录**、媒体类型和本地根目录。可以直接使用该根或浏览并选择子目录。
 4. 只有希望 OScraper 整理现有目录和文件名时才启用媒体重命名。关闭重命名后仍然可以生成元数据。
 5. 执行扫描，检查识别出的媒体候选，必要时修正 TMDB 匹配，并查看完整预览。
 6. 确认每项重命名和生成文件都正确后再执行，并在**作业**页面监控进度。
@@ -236,12 +241,18 @@ docker compose logs --tail=200 oscraper
 
 OScraper 的原创源代码和文档采用 [知识共享 署名—禁止演绎 4.0 国际许可证](LICENSE)（`CC-BY-ND-4.0`）。在保留署名的前提下，允许复制和重新分发未经修改的原始内容，包括商业用途；禁止分发经过修改、改编或二次开发的版本。第三方组件仍遵循各自的许可证。
 
+### 本地多根目录
+
+电影、电视剧和动画沿用 `LOCAL_MEDIA_ROOT`（默认 `/media`）。非空的 `LOCAL_MEDIA_ROOTS` 会替代单根配置，首项是默认根。例如先在 Compose 的 volumes 中添加 `- /srv/films:/films:ro`，再设置 `LOCAL_MEDIA_ROOTS=/media,/films`。保留旧目标所在的根。音乐独立使用 `MUSIC_MEDIA_ROOTS`，新建优先选择可读的 `/music`，否则选择列表中首个可读根。仅使用旧目录时可设为 `/media/music`。
+
+列表使用逗号分隔的容器内绝对路径。共享目录需在两份列表中显式授权。不要授权系统目录。应用拒绝 `/`、路径穿越与符号链接。只读挂载可扫描，写入仍需宿主机权限与操作确认。编辑保留原路径，挂载失效时请恢复挂载或手动改选。已启用的目标不能重叠。
+
 ### 音乐根目录与安全限制
 
 音乐扫描使用逗号分隔的 `MUSIC_MEDIA_ROOTS`，默认值为 `/media/music,/music`。Compose 将 `MUSIC_HOST_DIR` 挂载到 `/music`，设置宿主机音乐目录后可通过 `GET /api/music/roots` 获取允许根。根外路径、远程 URL 和符号链接逃逸会返回 `music.path_not_allowed` 或 `music.remote_read_only`。MP3、FLAC、M4A 标签写入和重命名必须位于允许根且容器用户可写，执行前会再次校验预览路径。
 
 ### 音乐目标
 
-在刮削目标中选择本地目录和音乐（`library_type=music`），填写容器路径，例如 `/music`。点击“扫描音乐”，然后打开音乐处理页面，检查预览并确认执行。重命名需先在目标上启用。MP3、FLAC、M4A 支持标签写入，OGG、Opus、WAV 仅支持扫描和重命名。OpenList 音乐目标只读，暂不支持远程音乐扫描。
+在刮削目标中选择本地目录和音乐（`library_type=music`），选择本地根目录或其子目录。点击“扫描音乐”，然后打开音乐处理页面，检查预览并确认执行。重命名需先在目标上启用。MP3、FLAC、M4A 支持标签写入，OGG、Opus、WAV 仅支持扫描和重命名。OpenList 音乐目标只读，暂不支持远程音乐扫描。
 
 `POST /api/scrape-targets/:id/music/scans` 启动扫描，同一路径的 GET 返回最近结果。向 `/api/music/preview` 和 `/api/music/execute` 发送相同的 `target_id`，执行时还需 `plan_id` 和 `confirm: true`。无目标 ID 的旧版 `/music` 入口和 `/api/music/*` 路径模式继续受根目录校验保护。计划最长有效 24 小时，服务重启后需重新预览。

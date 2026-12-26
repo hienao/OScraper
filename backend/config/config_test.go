@@ -27,3 +27,24 @@ func TestProductionAcceptsConfiguredSecrets(t *testing.T) {
 		t.Fatalf("unexpected validation error: %v", err)
 	}
 }
+
+func TestMediaRootConfiguration(t *testing.T) {
+	t.Setenv("LOCAL_MEDIA_ROOT", "/legacy")
+	t.Setenv("LOCAL_MEDIA_ROOTS", "")
+	t.Setenv("MUSIC_MEDIA_ROOTS", "/albums, /shared/")
+	cfg := Load()
+	if cfg.LocalMediaRoot != "/legacy" || len(cfg.LocalMediaRoots) != 1 || len(cfg.MusicMediaRoots) != 2 || cfg.MusicMediaRoots[1] != "/shared" {
+		t.Fatal("legacy or music roots lost")
+	}
+	t.Setenv("LOCAL_MEDIA_ROOTS", " /film/,/shared,/film ")
+	cfg = Load()
+	if len(cfg.LocalMediaRoots) != 2 || cfg.LocalMediaRoot != "/film" || cfg.LocalMediaRoots[1] != "/shared" {
+		t.Fatal(cfg.LocalMediaRoots)
+	}
+	for _, value := range []string{"/", "relative", "/film/../other", ",,"} {
+		t.Setenv("LOCAL_MEDIA_ROOTS", value)
+		if Load().Validate() == nil {
+			t.Fatalf("accepted %q", value)
+		}
+	}
+}

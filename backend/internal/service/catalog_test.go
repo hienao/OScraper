@@ -59,6 +59,7 @@ func TestLocalMovieScanUsesMountedDirectory(t *testing.T) {
 	}
 	cipher, _ := cryptoutil.New("0123456789abcdef0123456789abcdef")
 	service := NewCatalogServiceWithLocalRoot(db, cipher, catalogBrowser{levels: map[string][]openlist.DirectoryEntry{}}, nil, root)
+	service.SetLocalRoots([]string{t.TempDir(), root})
 	result, err := service.Scan(context.Background(), target.ID, 1, false)
 	if err != nil {
 		t.Fatal(err)

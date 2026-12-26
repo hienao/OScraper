@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"oscraper/internal/mediapath"
 )
 
 const (
@@ -24,6 +26,7 @@ type Config struct {
 	AppCacheDir             string
 	SQLitePath              string
 	LocalMediaRoot          string
+	LocalMediaRoots         []string
 	MusicMediaRoots         []string
 	JWTSecret               string
 	AccessTokenHours        int
@@ -52,13 +55,11 @@ func Load() *Config {
 		ginMode = "release"
 	}
 
-	musicRoots := strings.Split(getEnv("MUSIC_MEDIA_ROOTS", "/media/music,/music"), ",")
-	cleanMusicRoots := make([]string, 0, len(musicRoots))
-	for _, root := range musicRoots {
-		if root = strings.TrimSpace(root); root != "" {
-			cleanMusicRoots = append(cleanMusicRoots, filepath.Clean(root))
-		}
+	localRoots := []string{getEnv("LOCAL_MEDIA_ROOT", "/media")}
+	if list := getEnv("LOCAL_MEDIA_ROOTS", ""); list != "" {
+		localRoots = strings.Split(list, ",")
 	}
+	localRoots = parseRoots(localRoots)
 	return &Config{
 		AppEnv:                  appEnv,
 		GinMode:                 ginMode,
@@ -66,8 +67,9 @@ func Load() *Config {
 		AppDataDir:              dataDir,
 		AppCacheDir:             cacheDir,
 		SQLitePath:              getEnv("SQLITE_PATH", filepath.Join(dataDir, "db", "openlist-scraper.db")),
-		LocalMediaRoot:          getEnv("LOCAL_MEDIA_ROOT", "/media"),
-		MusicMediaRoots:         cleanMusicRoots,
+		LocalMediaRoot:          localRoots[0],
+		LocalMediaRoots:         localRoots,
+		MusicMediaRoots:         parseRoots(strings.Split(getEnv("MUSIC_MEDIA_ROOTS", "/media/music,/music"), ",")),
 		JWTSecret:               getEnv("JWT_SECRET", defaultDevJWTSecret),
 		AccessTokenHours:        getEnvInt("ACCESS_TOKEN_HOURS", defaultAccessTokenLifetime),
 		CredentialEncryptionKey: getEnv("CREDENTIAL_ENCRYPTION_KEY", defaultDevCredentialKey),
@@ -89,7 +91,37 @@ func Load() *Config {
 
 func (c *Config) Production() bool { return c.AppEnv == "production" }
 
+func parseRoots(raw []string) []string {
+	var roots []string
+	seen := map[string]bool{}
+	for _, v := range raw {
+		v = strings.TrimSpace(v)
+		if v == "" {
+			continue
+		}
+		if mediapath.Valid(v) {
+			v = filepath.Clean(v)
+		}
+		if !seen[v] {
+			roots = append(roots, v)
+			seen[v] = true
+		}
+	}
+	if len(roots) == 0 {
+		return []string{""}
+	}
+	return roots
+}
+
 func (c *Config) Validate() error {
+	for _, roots := range [][]string{c.LocalMediaRoots, c.MusicMediaRoots} {
+		for _, root := range roots {
+			if !mediapath.Valid(root) {
+				return &ValidationError{Message: "media roots must be absolute directories other than / without traversal"}
+			}
+		}
+	}
+
 	if c.Production() {
 		if len(c.JWTSecret) < 32 || c.JWTSecret == defaultDevJWTSecret || c.JWTSecret == placeholderJWTSecret {
 			return &ValidationError{Message: "JWT_SECRET must be at least 32 characters and cannot use the development default"}

@@ -74,6 +74,9 @@ services:
       PUID: ${PUID:-1000}
       PGID: ${PGID:-1000}
       MEDIA_GID: ${MEDIA_GID:-}
+      LOCAL_MEDIA_ROOT: ${LOCAL_MEDIA_ROOT:-/media}
+      LOCAL_MEDIA_ROOTS: "${LOCAL_MEDIA_ROOTS:-}"
+      MUSIC_MEDIA_ROOTS: ${MUSIC_MEDIA_ROOTS:-/media/music,/music}
       UMASK: "${UMASK:-002}"
       SCRAPE_WORKERS: ${SCRAPE_WORKERS:-2}
       SCAN_WORKERS: ${SCAN_WORKERS:-1}
@@ -81,6 +84,7 @@ services:
       - oscraper-data:/data
       - oscraper-cache:/cache
       - ${HOST_MEDIA_DIR:-./media}:/media
+      - ${MUSIC_HOST_DIR:-./music}:/music
     restart: unless-stopped
 
 volumes:
@@ -114,6 +118,7 @@ UMASK=002
 
 # Host directory exposed to local scrape targets as /media.
 HOST_MEDIA_DIR=./media
+MUSIC_HOST_DIR=./music
 
 # Optional bounded worker counts; valid range: 1-4.
 SCRAPE_WORKERS=2
@@ -155,7 +160,7 @@ The first login uses the one-time credentials `admin/admin`. OScraper immediatel
 2. For OpenList, open **Connections**, add the server URL and token, define the account root, and verify the connection.
 3. Open **Targets** and create a movie, TV, or anime target:
    - choose an OpenList connection and a directory below its allowed root; or
-   - choose **Local** and a directory below `/media`.
+   - choose **Local**, select the media type and local root, then use that root or browse to a subdirectory.
 4. Enable media renaming only if OScraper should organize existing directories and filenames. Metadata can still be generated when renaming is disabled.
 5. Run a scan, review the detected candidates, correct the TMDB match if necessary, and inspect the complete preview.
 6. Confirm execution only when every rename and generated artifact is correct, then monitor progress under **Jobs**.
@@ -240,12 +245,18 @@ Copyright © 2026 hienao.
 
 OScraper's original source code and documentation are licensed under the [Creative Commons Attribution-NoDerivatives 4.0 International License](LICENSE) (`CC-BY-ND-4.0`). You may copy and redistribute unmodified material with attribution, including for commercial purposes. You may not distribute modified, adapted, or derivative versions. Third-party components remain subject to their respective licenses.
 
+### Multiple local roots
+
+Movies, TV and anime use `LOCAL_MEDIA_ROOT` (default `/media`). A nonempty `LOCAL_MEDIA_ROOTS` replaces that setting. Its first entry is the default. For example, add `- /srv/films:/films:ro` under Compose volumes and set `LOCAL_MEDIA_ROOTS=/media,/films`. Keep roots used by existing targets. Music uses its own `MUSIC_MEDIA_ROOTS`. New music targets prefer readable `/music`, then the first readable entry. For a legacy library alone, set it to `/media/music`.
+
+Use comma-separated absolute container paths. To share a directory, explicitly include it in both lists. Avoid system directories. The app rejects `/`, traversal and symbolic links. Read-only mounts support scanning. Writes still require host permissions and confirmation. Edits preserve saved paths. Restore missing mounts or explicitly select another root. Enabled targets cannot overlap.
+
 ### Music roots and safety
 
 Music scanning uses `MUSIC_MEDIA_ROOTS`, a comma-separated list of container paths. Its default is `/media/music,/music`. Compose mounts `MUSIC_HOST_DIR` at `/music`; set it to your host library, then use `GET /api/music/roots` to obtain selectable roots. Paths outside configured roots, remote URLs, and symlink escapes return `music.path_not_allowed` or `music.remote_read_only`. MP3, FLAC, and M4A tag writes and renames require authorized local paths and write permission, and preview paths are checked again before execution.
 
 ### Music targets
 
-In Scrape Targets, select a local directory and Music (`library_type=music`). Enter the container path, such as `/music`. Scan the target, open music processing, review the preview and confirm execution. Enable renaming on the target before requesting it. MP3, FLAC and M4A support tag writes. OGG, Opus and WAV support scanning and renaming only. OpenList music targets are read-only. Remote music scanning is currently unavailable.
+In Scrape Targets, select a local directory and Music (`library_type=music`). Select a local root and optionally browse to a subdirectory. Scan the target, open music processing, review the preview and confirm execution. Enable renaming on the target before requesting it. MP3, FLAC and M4A support tag writes. OGG, Opus and WAV support scanning and renaming only. OpenList music targets are read-only. Remote music scanning is currently unavailable.
 
 `POST /api/scrape-targets/:id/music/scans` starts a scan. GET on the same path returns the latest result. Send the same `target_id` to `/api/music/preview` and `/api/music/execute`. Execution also requires `plan_id` and `confirm: true`. The legacy `/music` page without a target ID and path-based `/api/music/*` requests remain subject to the roots guard. Plans expire after 24 hours or on server restart.

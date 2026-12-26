@@ -86,7 +86,11 @@ func (p *movieProbe) read(ctx context.Context, name string) *MovieStreams {
 	case <-ctx.Done():
 		return nil
 	}
-	path, err := p.storage.secureExisting(name, false)
+	storage, err := p.storage.forPath(name)
+	if err != nil {
+		return nil
+	}
+	path, err := storage.secureExisting(name, false)
 	if err != nil {
 		return nil
 	}
@@ -102,12 +106,12 @@ func (p *movieProbe) read(ctx context.Context, name string) *MovieStreams {
 	}
 
 	// Confine even a concurrent directory swap and never follow a replacement symlink.
-	root, err := os.OpenRoot(p.storage.root)
+	root, err := os.OpenRoot(storage.root)
 	if err != nil {
 		return nil
 	}
 	defer root.Close()
-	rel, err := filepath.Rel(p.storage.root, path)
+	rel, err := filepath.Rel(storage.root, path)
 	if err != nil {
 		return nil
 	}
