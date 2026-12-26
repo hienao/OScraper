@@ -1,5 +1,8 @@
+import { musicEn, musicZh } from './music'
+
 const en = {
   translation: {
+    music: musicEn,
     common: {
       productDescription: 'OpenList and local media scraping workbench',
       save: 'Save', cancel: 'Cancel', close: 'Close', edit: 'Edit', remove: 'Delete', test: 'Test', refresh: 'Refresh',
@@ -78,6 +81,7 @@ const en = {
 
 const zhCN = {
   translation: {
+    music: musicZh,
     common: {
       productDescription: 'OpenList 与本地媒体目录刮削工作台',
       save: '保存', cancel: '取消', close: '关闭', edit: '编辑', remove: '删除', test: '测试', refresh: '刷新',

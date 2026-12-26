@@ -1,3 +1,4 @@
+import { useMusicScan } from './use-music-scan'
 import { ArrowLeft, Check, FileText, Movie, Package, Plus, Refresh, Settings, Trash } from '@appica/icons-react'
 import { Badge } from '@appica/ui-react/badge'
 import { Button } from '@appica/ui-react/button'
@@ -586,28 +587,19 @@ export function TargetsPage() {
 
 function MusicActions({ target }: { target: ScrapeTarget }) {
   const navigate = useNavigate()
-  const client = useQueryClient()
+  const { t } = useTranslation()
   const remote = target.source_type === 'openlist'
-  const key = ['music-scan', target.id]
-  const latest = useQuery({
-    queryKey: key, queryFn: () => targetApi.musicLatestScan(target.id), enabled: !remote,
-    refetchInterval: q => q.state.data?.status === 'running' ? 1000 : false,
-  })
-  const start = useMutation({
-    mutationFn: () => targetApi.musicScan(target.id),
-    onMutate: () => client.cancelQueries({ queryKey: key }),
-    onSuccess: scan => client.setQueryData(key, scan),
-  })
+  const { latest, start } = useMusicScan(target.id, !remote && target.enabled)
   const scan = latest.data
   const busy = start.isPending || scan?.status === 'running'
   const error = start.error || latest.error
   return <>
-    <Button size="sm" disabled={!target.enabled || remote || busy} onClick={() => start.mutate()}>
-      <Refresh size={15} />{busy ? '扫描音乐…' : '扫描音乐'}
+    <Button size="sm" className="max-sm:min-h-11" disabled={!target.enabled || remote || busy} onClick={() => start.mutate()}>
+      <Refresh size={15} />{busy ? t('music.running') : t('music.scan')}
     </Button>
-    {remote ? <span>远程音乐扫描暂不支持，仅限只读</span> :
-      <Button size="sm" variant="outline" disabled={!target.enabled} onClick={() => navigate(`/music?target_id=${target.id}`)}>打开音乐处理</Button>}
+    {remote ? <span>{t('music.remote')}</span> :
+      <Button size="sm" className="max-sm:min-h-11" variant="outline" disabled={!target.enabled} onClick={() => navigate(`/music?target_id=${target.id}`)}>{t('music.open')}</Button>}
     {error && <Message variant="error">{error.message}</Message>}
-    {scan && <span className="w-full text-xs">{scan.status} · {scan.tracks?.length ?? 0} 首 {scan.error}</span>}
+    {scan && <span className="w-full text-xs">{t('music.' + scan.status, { defaultValue: scan.status })} · {t('music.count', { count: scan.tracks?.length ?? 0 })} {scan.error}</span>}
   </>
 }

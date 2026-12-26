@@ -20,6 +20,7 @@ export function AppSelect({
   ariaLabel,
   placeholder,
   className = '',
+  disabled,
   startSlot,
 }: {
   value: string
@@ -28,10 +29,11 @@ export function AppSelect({
   ariaLabel: string
   placeholder?: string
   className?: string
+  disabled?: boolean
   startSlot?: ReactNode
 }) {
   return (
-    <Select value={value} onValueChange={(next) => onValueChange(String(next))} alignItemWithTrigger={false}>
+    <Select disabled={disabled} value={value} onValueChange={(next) => onValueChange(String(next))} alignItemWithTrigger={false}>
       <SelectTrigger className={`w-full ${className}`} aria-label={ariaLabel} startSlot={startSlot}>
         <SelectValue placeholder={placeholder}>
           {(selected) => options.find((option) => option.value === String(selected))?.label ?? placeholder ?? String(selected ?? '')}
