@@ -1,9 +1,84 @@
-import { useEffect, useState } from 'react'
-const formats = ['MP3', 'FLAC', 'M4A/MP4', 'OGG/Opus', 'WAV']
+import { useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
+import { useMutation, useQuery } from '@tanstack/react-query'
+import { apiRequest } from '@/api/client'
+import { targetApi } from '@/api/services'
+import type { ScrapeTarget } from '@/api/types'
+
+interface Plan {
+  id: string
+  target_id?: number
+  read_only: boolean
+  items: { source: string; target: string; warnings?: string[]; candidates?: { Title: string; Artist: string; Confidence: number }[] }[]
+}
+
 export function MusicPage() {
-  const [roots, setRoots] = useState<string[]>([]), [root, setRoot] = useState(''), [mode, setMode] = useState('rename'), [scanning, setScanning] = useState(false), [message, setMessage] = useState(''), [plan, setPlan] = useState<any>(null)
-  useEffect(() => { fetch('/api/music/roots').then(r => r.json()).then(b => { const values = b.data?.roots ?? []; setRoots(values); setRoot(values[0] ?? '') }).catch(() => setMessage('无法读取允许的音乐根目录')) }, [])
-  const scan = async () => { setScanning(true); setMessage(''); try { const r = await fetch('/api/music/preview', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({paths:[root], mode}) }); const body=await r.json(); if (!r.ok) throw new Error(body.message||'扫描失败'); setPlan(body.data); setMessage(`已生成 ${body.data.items?.length||0} 个音乐计划项，请检查候选和冲突。`) } catch(e) { setMessage(e instanceof Error ? e.message : '无法连接服务端') } finally { setScanning(false) } }
-  const execute = async () => { if (!plan) return; setMessage(''); try { const r=await fetch('/api/music/execute',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({plan_id:plan.id,confirm:true})}); const b=await r.json(); setMessage(r.ok?'执行完成':(b.message||'执行失败')) } catch { setMessage('执行请求失败') } }
-  return <main className="page-stack"><header><p className="eyebrow">Music metadata</p><h1>音乐整理</h1><p>扫描、匹配和预览本地音乐标签。确认后才会执行。</p></header><section className="panel"><h2>音乐目标</h2><p>允许根目录：{roots.join('、') || '未配置'}</p><label>本地目录<input value={root} onChange={e=>setRoot(e.target.value)} /></label><label>执行模式<select value={mode} onChange={e=>setMode(e.target.value)}><option value="rename">只重命名（当前可用）</option><option value="tags">只改标签（MP3/FLAC/M4A）</option><option value="tags_and_rename">标签+重命名（MP3/FLAC/M4A）</option></select></label><p>支持 {formats.join('、')}。远程 OpenList 仅可扫描，禁止写入。</p><button onClick={scan} disabled={scanning || !root}>{scanning?'扫描中…':'扫描并生成预览'}</button>{plan&&<button onClick={execute}>确认执行</button>}{message&&<p role="status">{message}</p>}</section><section className="panel"><h2>匹配源</h2><p>MusicBrainz 与 Cover Art Archive 可用。MP3、FLAC 和 M4A 支持常用标签与封面写入，OGG/Opus/WAV 当前仅可扫描和重命名。网易云音乐、QQ 音乐需管理员配置兼容 HTTP API URL，默认关闭，不代表内置抓取实现。</p><p>预览包含原标签、目标路径、候选、置信度和 CUE 阻断提示。歌词仅接受有来源的外挂 LRC。</p></section></main>
+  const [params] = useSearchParams()
+  const raw = params.get('target_id')
+  if (raw !== null && (!/^[1-9]\d*$/.test(raw) || !Number.isSafeInteger(Number(raw)))) return <p role="alert">目标 ID 无效</p>
+  return <MusicProcessor key={raw ?? 'legacy'} id={Number(raw)} />
+}
+
+function MusicProcessor({ id }: { id: number }) {
+  const [root, setRoot] = useState<string>()
+  const [selectedMode, setMode] = useState('rename')
+  const target = useQuery({
+    queryKey: ['music-target', id], enabled: !!id,
+    queryFn: () => apiRequest<ScrapeTarget>(`/api/scrape-targets/${id}`),
+  })
+  const local = target.data?.source_type === 'local' && target.data.enabled && target.data.library_type === 'music'
+  const rename = !id || target.data?.rename_enabled
+  const mode = rename ? selectedMode : 'tags'
+  const roots = useQuery({
+    queryKey: ['music-roots', id], enabled: !id || local,
+    queryFn: () => apiRequest<{ roots: string[] }>(id ? `/api/music/roots?target_id=${id}` : '/api/music/roots'),
+  })
+  const path = root ?? roots.data?.roots[0] ?? ''
+  const latest = useQuery({
+    queryKey: ['music-scan', id], enabled: local,
+    queryFn: () => targetApi.musicLatestScan(id),
+    refetchInterval: q => q.state.data?.status === 'running' ? 1000 : false,
+  })
+  const preview = useMutation({
+    mutationFn: async () => {
+      const result = await apiRequest<Plan>('/api/music/preview', {
+        method: 'POST', body: id ? { target_id: id, mode } : { paths: [path], mode },
+      })
+      if ((result.target_id ?? 0) !== id) throw new Error('预览目标不匹配')
+      return result
+    },
+  })
+  const plan = preview.data
+  const execute = useMutation({
+    mutationFn: (planId: string) => apiRequest('/api/music/execute', {
+      method: 'POST', body: { target_id: id || undefined, plan_id: planId, confirm: true },
+    }),
+    onSuccess: () => preview.reset(),
+  })
+  if (target.error) return <p role="alert">{target.error.message}</p>
+  if (id && !target.data) return <p>加载中…</p>
+  if (target.data?.source_type === 'openlist') return <p>远程音乐扫描暂不支持，仅限只读</p>
+  if (id && !local) return <p role="alert">音乐目标不可用</p>
+  const scan = latest.data
+  const busy = preview.isPending || execute.isPending
+  const error = roots.error || latest.error || preview.error || execute.error
+  function reset() { preview.reset(); execute.reset() }
+  return <main className="page-stack">
+    <h1>音乐整理 · {id ? `目标 #${id}` : '兼容模式'}</h1>
+    {scan && <p>最近扫描：{scan.status} · {scan.tracks?.length ?? 0} 首 {scan.error}</p>}
+    <ul>{scan?.tracks?.map(track => <li key={track.id}>{track.title || track.path} · {track.artist || '未知艺术家'}</li>)}</ul>
+    {id ? <p>目标目录：{target.data?.root_path}</p> : <label>本地目录<input disabled={busy} value={path} onChange={e => { reset(); setRoot(e.target.value) }} /></label>}
+    <label>执行模式<select disabled={busy} value={mode} onChange={e => { reset(); setMode(e.target.value) }}>
+      <option disabled={!rename} value="rename">只重命名</option><option value="tags">只改标签</option><option disabled={!rename} value="tags_and_rename">标签+重命名</option>
+    </select></label>
+    <p>MP3、FLAC 和 M4A 支持标签写入，OGG/Opus/WAV 当前仅可扫描和重命名。</p>
+    <button disabled={busy || (!id && !path) || scan?.status === 'running'} onClick={() => { execute.reset(); preview.mutate() }}>扫描并生成预览</button>
+    {error && <p role="alert">{error.message}</p>}
+    {plan && <ul>{plan.items?.map(item => <li key={item.source}>
+      {item.source} → {item.target} {item.warnings?.join(' ')}
+      {item.candidates?.map((c, i) => <p key={i}>{c.Title} · {c.Artist} · 置信度 {c.Confidence}</p>)}
+    </li>)}</ul>}
+    {plan && !plan.read_only && !!plan.items?.length && <button disabled={busy} onClick={() => execute.mutate(plan.id)}>确认执行</button>}
+    {execute.isSuccess && <p role="status">执行完成</p>}
+  </main>
 }

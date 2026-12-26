@@ -57,7 +57,7 @@ export interface UpdateConnectionInput {
   enabled: boolean
 }
 
-export type LibraryType = 'movie' | 'tv' | 'anime'
+export type LibraryType = 'movie' | 'tv' | 'anime' | 'music'
 export type SourceType = 'openlist' | 'local'
 
 export interface ScrapeTarget {

@@ -95,3 +95,9 @@ docker compose start app
 ### 音乐目录
 
 `MUSIC_MEDIA_ROOTS` 默认是 `/media/music,/music`。Compose 中设置 `MUSIC_HOST_DIR=/srv/music` 可使用独立挂载 `/music`，再调用 `GET /api/music/roots` 获取允许根。`music.path_not_allowed` 表示根外路径或符号链接逃逸，`music.remote_read_only` 表示 OpenList/HTTP 远程路径不可写。MP3、FLAC、M4A 标签、备份和重命名都必须位于允许根且可写，预览建立和执行时都会校验。
+
+## Music target operations
+
+Configure `MUSIC_MEDIA_ROOTS` before creating a local music target. Target-scoped requests derive the root from `target_id`, scan into `music_tracks`, and require a preview confirmation before writing tags or renaming files. OpenList music targets are intentionally read-only. Legacy `/api/music/*` requests remain supported and are checked by the roots guard.
+
+The scanner currently handles local music only. In Compose, set `MUSIC_HOST_DIR` to the host library and use `/music` inside the container. Back up the SQLite database before migration 6 and restore that backup if rolling back. The migration keeps unlinked legacy tracks with a null target ID. Rescan after a restart or rename to refresh the displayed snapshot. File operations across multiple tracks are not transactional. Back up the library before confirming writes.

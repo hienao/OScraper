@@ -9,16 +9,41 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
+	"gorm.io/gorm"
+
 	"github.com/gin-gonic/gin"
+	"oscraper/internal/model"
 	"oscraper/internal/music"
+	"oscraper/internal/repository"
 	"oscraper/pkg/response"
 )
 
-type MusicHandler struct{}
+type MusicHandler struct {
+	mu        sync.Mutex
+	guard     *music.AccessGuard
+	scans     map[uint]musicScan
+	plans     map[string]musicPlan
+	providers []music.Provider
+	targets   *repository.TargetRepository
+	db        *gorm.DB
+}
+type musicScan struct {
+	root      string
+	ID        string             `json:"id"`
+	TargetID  uint               `json:"target_id"`
+	Status    string             `json:"status"`
+	Error     string             `json:"error,omitempty"`
+	Tracks    []model.MusicTrack `json:"tracks,omitempty"`
+	CreatedAt time.Time          `json:"created_at"`
+}
+
 type musicPreviewRequest struct {
+	TargetID     uint              `json:"target_id"`
 	Paths        []string          `json:"paths"`
 	Mode         string            `json:"mode"`
 	Backup       bool              `json:"backup"`
@@ -32,7 +57,9 @@ type musicPlanItem struct {
 	Warnings   []string          `json:"warnings,omitempty"`
 }
 type musicPlan struct {
+	root      string
 	ID        string          `json:"id"`
+	TargetID  uint            `json:"target_id,omitempty"`
 	ReadOnly  bool            `json:"read_only"`
 	Mode      string          `json:"mode"`
 	Backup    bool            `json:"backup"`
@@ -40,33 +67,186 @@ type musicPlan struct {
 	ExpiresAt time.Time       `json:"expires_at"`
 }
 
-var musicPlans = map[string]musicPlan{}
-var musicGuard = music.NewAccessGuard([]string{"/media/music", "/music"})
-
-func NewMusicHandler(roots []string) *MusicHandler {
-	musicGuard = music.NewAccessGuard(roots)
-	return &MusicHandler{}
+func NewMusicHandler(db *gorm.DB, roots []string) *MusicHandler {
+	return &MusicHandler{targets: repository.NewTargetRepository(db), db: db, guard: music.NewAccessGuard(roots), scans: make(map[uint]musicScan), plans: make(map[string]musicPlan), providers: music.DefaultProviders()}
 }
-func (h *MusicHandler) Roots(c *gin.Context) { response.Success(c, gin.H{"roots": musicGuard.Roots()}) }
+
+func (h *MusicHandler) localTarget(c *gin.Context, id uint) *model.ScrapeTarget {
+	t, err := h.targets.Find(id)
+	if err != nil || t.LibraryType != "music" {
+		response.NotFound(c, "target.not_found", "Music target not found")
+		return nil
+	}
+	if !t.Enabled {
+		response.Conflict(c, "music.disabled", "Music target is disabled")
+		return nil
+	}
+	if t.SourceType != "local" {
+		response.Forbidden(c, "music.remote_read_only", "Remote music scanning is unavailable. OpenList is read-only")
+		return nil
+	}
+	root, err := h.guard.Authorize(t.RootPath, true)
+	if err != nil || root != t.RootPath {
+		response.Forbidden(c, "music.path_not_allowed", "Music root is unavailable")
+		return nil
+	}
+	info, err := os.Stat(root)
+	if err != nil || !info.IsDir() {
+		response.Conflict(c, "music.unavailable", "Music directory unavailable")
+		return nil
+	}
+	return t
+}
+
+func (h *MusicHandler) ScanTarget(c *gin.Context) {
+	id, ok := targetID(c)
+	if !ok {
+		return
+	}
+	target := h.localTarget(c, id)
+	if target == nil {
+		return
+	}
+	root := target.RootPath
+	scan := musicScan{ID: fmt.Sprintf("%d", time.Now().UnixNano()), TargetID: uint(id), Status: "running", CreatedAt: time.Now()}
+	scan.root = root
+	h.mu.Lock()
+	if h.scans[id].Status == "running" {
+		h.mu.Unlock()
+		response.Conflict(c, "music.busy", "Scan already running")
+		return
+	}
+	h.scans[id] = scan
+	h.mu.Unlock()
+	tracks, err := h.scan(id, root)
+	scan.Status = "succeeded"
+	scan.Tracks = tracks
+	if err != nil {
+		scan.Status = "failed"
+		scan.Error = err.Error()
+	}
+	h.mu.Lock()
+	h.scans[id] = scan
+	h.mu.Unlock()
+	response.Created(c, scan)
+}
+
+func (h *MusicHandler) scan(id uint, root string) ([]model.MusicTrack, error) {
+	paths, err := music.Scan(root)
+	if err != nil {
+		return nil, err
+	}
+	guard := music.NewAccessGuard([]string{root})
+	var tracks []model.MusicTrack
+	for _, p := range paths {
+		clean, err := guard.Authorize(p, false)
+		if err != nil || clean != p {
+			return nil, fmt.Errorf("unsafe music path")
+		}
+		tags, err := music.Parse(p)
+		if err != nil {
+			return nil, err
+		}
+		tr := model.MusicTrack{TargetID: &id, Path: p, Artist: tags.Artist, AlbumArtist: tags.AlbumArtist, Album: tags.Album, Title: tags.Title, Genre: tags.Genre, Codec: tags.Codec, TrackNumber: tags.TrackNumber, DiscNumber: tags.DiscNumber, Year: tags.Year, Duration: tags.Duration, Bitrate: tags.Bitrate, SampleRate: tags.SampleRate, Channels: tags.Channels, EmbeddedArtwork: tags.EmbeddedArtwork, Cue: tags.Cue}
+		tracks = append(tracks, tr)
+	}
+	err = h.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("target_id = ?", id).Delete(&model.MusicTrack{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("id = ? AND enabled = ? AND root_path = ? AND library_type = ? AND source_type = ?", id, true, root, "music", "local").First(&model.ScrapeTarget{}).Error; err != nil {
+			return err
+		}
+		if len(tracks) > 0 {
+			return tx.CreateInBatches(&tracks, 30).Error
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return tracks, nil
+}
+
+func (h *MusicHandler) GetScan(c *gin.Context) {
+	id, ok := targetID(c)
+	if !ok {
+		return
+	}
+	target := h.localTarget(c, id)
+	if target == nil {
+		return
+	}
+	h.mu.Lock()
+	scan, found := h.scans[id]
+	h.mu.Unlock()
+	if !found || scan.root != target.RootPath || (c.Param("scanId") != "" && c.Param("scanId") != scan.ID) {
+		if c.Param("scanId") != "" {
+			response.NotFound(c, "music.scan_not_found", "Music scan not found")
+		} else {
+			response.Success(c, nil)
+		}
+		return
+	}
+	response.Success(c, scan)
+}
+
+func (h *MusicHandler) Roots(c *gin.Context) {
+	if raw, ok := c.GetQuery("target_id"); ok {
+		id, err := strconv.ParseUint(raw, 10, 64)
+		if err != nil || id == 0 {
+			response.BadRequest(c, "music.invalid_target", "Invalid target")
+			return
+		}
+		t := h.localTarget(c, uint(id))
+		if t == nil {
+			return
+		}
+		response.Success(c, gin.H{"target_id": id, "roots": []string{t.RootPath}})
+		return
+	}
+	response.Success(c, gin.H{"roots": h.guard.Roots()})
+}
 func (h *MusicHandler) Preview(c *gin.Context) {
 	var req musicPreviewRequest
 	if !bindJSON(c, &req) {
 		return
 	}
-	if len(req.Paths) == 0 {
-		response.BadRequest(c, "music.paths_required", "Choose at least one local audio file")
-		return
-	}
+	guard := h.guard
 	if req.Mode == "" {
 		req.Mode = "tags_and_rename"
 	}
-	plan := musicPlan{ID: fmt.Sprintf("%d", time.Now().UnixNano()), Mode: req.Mode, Backup: req.Backup, ExpiresAt: time.Now().Add(24 * time.Hour)}
+	if req.Mode != "tags" && req.Mode != "rename" && req.Mode != "tags_and_rename" {
+		response.BadRequest(c, "music.invalid_mode", "Invalid music mode")
+		return
+	}
+	if req.TargetID != 0 {
+		if req.Paths != nil {
+			response.BadRequest(c, "music.paths_forbidden", "Use target_id only")
+			return
+		}
+		target := h.localTarget(c, req.TargetID)
+		if target == nil {
+			return
+		}
+		if req.Mode != "tags" && !target.RenameEnabled {
+			response.Forbidden(c, "music.rename_disabled", "Rename disabled")
+			return
+		}
+		guard = music.NewAccessGuard([]string{target.RootPath})
+		req.Paths = []string{target.RootPath}
+	} else if len(req.Paths) == 0 {
+		response.BadRequest(c, "music.paths_required", "Choose at least one local audio file")
+		return
+	}
+
+	plan := musicPlan{root: req.Paths[0], ID: fmt.Sprintf("%d", time.Now().UnixNano()), TargetID: req.TargetID, Mode: req.Mode, Backup: req.Backup, ExpiresAt: time.Now().Add(24 * time.Hour)}
 	for _, requested := range req.Paths {
 		if strings.HasPrefix(requested, "http://") || strings.HasPrefix(requested, "https://") {
 			response.Forbidden(c, "music.remote_read_only", "OpenList and remote paths are read-only")
 			return
 		}
-		requested, authErr := musicGuard.Authorize(requested, true)
+		requested, authErr := guard.Authorize(requested, true)
 		if authErr != nil {
 			response.Forbidden(c, "music.path_not_allowed", authErr.Error())
 			return
@@ -78,7 +258,7 @@ func (h *MusicHandler) Preview(c *gin.Context) {
 			}
 		}
 		for _, p := range paths {
-			clean, authErr := musicGuard.Authorize(p, false)
+			clean, authErr := guard.Authorize(p, false)
 			if authErr != nil {
 				response.Forbidden(c, "music.path_not_allowed", authErr.Error())
 				return
@@ -93,15 +273,22 @@ func (h *MusicHandler) Preview(c *gin.Context) {
 				plan.Items = append(plan.Items, musicPlanItem{Source: p, Warnings: []string{e.Error()}})
 				continue
 			}
-			item := musicPlanItem{Source: clean, Tags: t, Target: filepath.Join(filepath.Dir(clean), safeName(t))}
+			item := musicPlanItem{Source: clean, Tags: t, Target: filepath.Join(filepath.Dir(clean), safeName(t)+filepath.Ext(clean))}
 			if t.Cue {
 				item.Warnings = append(item.Warnings, "CUE detected, track splitting is pending and execution is blocked")
 			}
-			item.Candidates, _ = music.Matcher{Providers: music.DefaultProviders()}.Match(c.Request.Context(), t)
+			item.Candidates, _ = music.Matcher{Providers: h.providers}.Match(c.Request.Context(), t)
 			plan.Items = append(plan.Items, item)
 		}
 	}
-	musicPlans[plan.ID] = plan
+	h.mu.Lock()
+	for k, v := range h.plans {
+		if time.Now().After(v.ExpiresAt) {
+			delete(h.plans, k)
+		}
+	}
+	h.plans[plan.ID] = plan
+	h.mu.Unlock()
 	response.Success(c, plan)
 }
 func safeName(t music.Tags) string {
@@ -114,17 +301,20 @@ func safeName(t music.Tags) string {
 	for _, r := range []string{"/", "\\", ":", "*", "?", "\"", "<", ">", "|"} {
 		s = strings.ReplaceAll(s, r, "_")
 	}
-	return s + filepath.Ext(t.Title)
+	return s
 }
 func (h *MusicHandler) Execute(c *gin.Context) {
 	var req struct {
-		PlanID  string `json:"plan_id"`
-		Confirm bool   `json:"confirm"`
+		TargetID uint   `json:"target_id"`
+		PlanID   string `json:"plan_id"`
+		Confirm  bool   `json:"confirm"`
 	}
 	if !bindJSON(c, &req) {
 		return
 	}
-	p, ok := musicPlans[req.PlanID]
+	h.mu.Lock()
+	p, ok := h.plans[req.PlanID]
+	h.mu.Unlock()
 	if !ok || time.Now().After(p.ExpiresAt) {
 		response.Conflict(c, "music.preview_expired", "Music preview is missing or expired")
 		return
@@ -133,17 +323,39 @@ func (h *MusicHandler) Execute(c *gin.Context) {
 		response.BadRequest(c, "music.confirmation_required", "Explicit confirmation is required")
 		return
 	}
+	guard := h.guard
+	if req.TargetID != p.TargetID {
+		response.Conflict(c, "music.target_mismatch", "Wrong target")
+		return
+	}
+	if p.TargetID != 0 {
+		t := h.localTarget(c, p.TargetID)
+		if t == nil {
+			return
+		}
+		if t.RootPath != p.root || (p.Mode != "tags" && !t.RenameEnabled) {
+			response.Conflict(c, "music.changed", "Target changed")
+			return
+		}
+		guard = music.NewAccessGuard([]string{t.RootPath})
+	}
 	if p.ReadOnly {
 		response.Forbidden(c, "music.read_only", "OpenList and remote targets cannot be written")
 		return
 	}
+	seen := map[string]bool{}
 	for _, i := range p.Items {
-		if _, e := musicGuard.Authorize(i.Source, false); e != nil {
-			response.Forbidden(c, "music.path_not_allowed", e.Error())
+		if i.Target == "" || (p.Mode != "tags" && seen[i.Target]) {
+			response.Conflict(c, "music.invalid_plan", "Invalid or duplicate destination")
+			return
+		}
+		seen[i.Target] = true
+		if clean, e := guard.Authorize(i.Source, false); e != nil || clean != i.Source {
+			response.Forbidden(c, "music.path_not_allowed", "Source unavailable")
 			return
 		}
 		if i.Target != "" {
-			if _, e := musicGuard.Authorize(i.Target, false); e != nil {
+			if _, e := guard.Authorize(i.Target, false); e != nil {
 				response.Forbidden(c, "music.path_not_allowed", e.Error())
 				return
 			}
@@ -156,12 +368,20 @@ func (h *MusicHandler) Execute(c *gin.Context) {
 		}
 		if p.Mode == "rename" || p.Mode == "tags_and_rename" {
 			if i.Target != i.Source {
-				if _, e := os.Stat(i.Target); e == nil {
+				if _, e := os.Lstat(i.Target); !os.IsNotExist(e) {
 					response.Conflict(c, "music.target_exists", "Destination exists, refusing to overwrite")
 					return
 				}
 			}
 		}
+	}
+	h.mu.Lock()
+	_, ok = h.plans[p.ID]
+	delete(h.plans, p.ID)
+	h.mu.Unlock()
+	if !ok {
+		response.Conflict(c, "music.used", "Plan already used")
+		return
 	}
 	for _, i := range p.Items {
 		if p.Backup {
@@ -170,12 +390,18 @@ func (h *MusicHandler) Execute(c *gin.Context) {
 				response.Internal(c, "music.backup_failed", e.Error())
 				return
 			}
-			dst, e := os.Create(i.Source + ".oscraper.bak")
+			dst, e := os.OpenFile(i.Source+".oscraper.bak", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 			if e == nil {
-				_, _ = io.Copy(dst, src)
-				_ = dst.Close()
+				_, e = io.Copy(dst, src)
+				if closeErr := dst.Close(); e == nil {
+					e = closeErr
+				}
 			}
 			_ = src.Close()
+			if e != nil {
+				response.Internal(c, "music.backup_failed", e.Error())
+				return
+			}
 		}
 		if p.Mode == "tags" || p.Mode == "tags_and_rename" {
 			if e := music.NewWriter().Write(i.Source, i.Tags, nil); e != nil {

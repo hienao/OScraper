@@ -58,8 +58,8 @@ func (g *AccessGuard) Authorize(raw string, allowRoot bool) (string, error) {
 		if resolved != root && !within(root, resolved) {
 			return "", errors.New("music path is outside an authorized root")
 		}
-		if rel == "." {
-			return root, nil
+		if parent == clean || rel == "." {
+			return resolved, nil
 		}
 		return filepath.Join(resolved, filepath.Base(clean)), nil
 	}

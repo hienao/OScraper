@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"oscraper/internal/model"
+	"oscraper/internal/music"
 	"oscraper/internal/openlist"
 	"oscraper/internal/repository"
 	"oscraper/pkg/cryptoutil"
@@ -31,6 +32,7 @@ type TargetService struct {
 	batches     *repository.BatchRepository
 	cipher      *cryptoutil.Cipher
 	client      DirectoryBrowser
+	musicGuard  *music.AccessGuard
 	local       *localStorage
 }
 
@@ -83,8 +85,17 @@ func NewTargetService(db *gorm.DB, cipher *cryptoutil.Cipher, client DirectoryBr
 		targets: repository.NewTargetRepository(db), connections: repository.NewConnectionRepository(db),
 		audit: repository.NewAuditRepository(db), jobs: repository.NewJobRepository(db),
 		batches: repository.NewBatchRepository(db), cipher: cipher, client: client,
-		local: newLocalStorage(localRoot),
+		local: newLocalStorage(localRoot), musicGuard: music.NewAccessGuard([]string{"/music", "/media/music"}),
 	}
+}
+
+func (s *TargetService) SetMusicRoots(roots []string) { s.musicGuard = music.NewAccessGuard(roots) }
+
+func (s *TargetService) storage(t *model.ScrapeTarget) *localStorage {
+	if t.LibraryType == "music" {
+		return newLocalStorage(t.RootPath)
+	}
+	return s.local
 }
 
 func (s *TargetService) Get(id uint) (*TargetResponse, error) {
@@ -273,11 +284,20 @@ func (s *TargetService) validate(ctx context.Context, request SaveTargetCommand,
 		source = "openlist"
 	}
 	if source == "local" {
-		rootPath, normalizeErr := s.local.Normalize(request.RootPath)
+		storage := s.local
+		if libraryType == "music" {
+			root, err := s.musicGuard.Authorize(request.RootPath, true)
+			if err != nil {
+				return "", nil, "", "", Forbidden("music.path_not_allowed", err.Error())
+			}
+			request.RootPath = root
+			storage = newLocalStorage(root)
+		}
+		rootPath, normalizeErr := storage.Normalize(request.RootPath)
 		if normalizeErr != nil {
 			return "", nil, "", "", normalizeErr
 		}
-		if _, err := s.local.ListDirectory(ctx, rootPath, false); err != nil {
+		if _, err := storage.ListDirectory(ctx, rootPath, false); err != nil {
 			return "", nil, "", "", err
 		}
 		if request.Enabled {
@@ -355,14 +375,19 @@ func (s *TargetService) BrowseLocal(ctx context.Context, requestedPath string) (
 
 func (s *TargetService) normalizeTargetPath(target *model.ScrapeTarget, value string) (string, error) {
 	if sourceType(target) == "local" {
-		return s.local.Normalize(value)
+		if target.LibraryType == "music" {
+			if _, err := s.musicGuard.Authorize(target.RootPath, true); err != nil {
+				return "", Forbidden("music.path_not_allowed", err.Error())
+			}
+		}
+		return s.storage(target).Normalize(value)
 	}
 	return openlist.NormalizeRemotePath(value)
 }
 
 func (s *TargetService) listTargetDirectoryForBrowse(ctx context.Context, target *model.ScrapeTarget, path string, refresh bool) (openlist.DirectoryListing, error) {
 	if sourceType(target) == "local" {
-		entries, err := s.local.ListDirectory(ctx, path, false)
+		entries, err := s.storage(target).ListDirectory(ctx, path, false)
 		return openlist.DirectoryListing{Entries: entries}, err
 	}
 	connection, err := s.requireTargetConnection(target)

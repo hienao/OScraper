@@ -688,3 +688,9 @@ flowchart LR
 - OpenList Token、TMDB Key、AI Key 不通过 API 或日志泄露。
 - 中英文、深浅色和桌面/移动端均可用。
 - 核心 ostrm 手动刮削行为由 Go 测试覆盖，且不引入 STRM/Quartz/Spring 依赖。
+
+## Music as a target type
+
+Music reuses `ScrapeTarget` with `library_type=music`; `MusicTrack.target_id` scopes each scan snapshot and target deletion removes associated tracks when the migration is present. Target-scoped music APIs derive paths server-side from RootPath and source metadata. The legacy MusicPage and `/api/music/*` routes remain as compatibility adapters, while OpenList targets cannot execute local writes.
+
+Migration 6 adds a nullable indexed foreign key to `scrape_targets.id`. A successful scan replaces the target’s tracks in one transaction. The server retains only the latest scan status per target in memory. Previews re-read the authorized directory and return candidate suggestions. Execution uses the parsed tags, requires the matching target and a single-use confirmed plan, and rechecks the local root and rename permission. Remote music scanning is unavailable.

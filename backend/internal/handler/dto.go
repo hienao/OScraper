@@ -75,7 +75,7 @@ type targetRequest struct {
 	ConnectionID  uint   `json:"connection_id"`
 	Name          string `json:"name" binding:"required,min=1,max=100"`
 	RootPath      string `json:"root_path" binding:"required,max=1000"`
-	LibraryType   string `json:"library_type" binding:"required,oneof=movie tv anime"`
+	LibraryType   string `json:"library_type" binding:"required,oneof=movie tv anime music"`
 	RenameEnabled bool   `json:"rename_enabled"`
 	Enabled       bool   `json:"enabled"`
 }
