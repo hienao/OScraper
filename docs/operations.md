@@ -101,3 +101,20 @@ docker compose start app
 Configure `MUSIC_MEDIA_ROOTS` before creating a local music target. Target-scoped requests derive the root from `target_id`, scan into `music_tracks`, and require a preview confirmation before writing tags or renaming files. OpenList music targets are intentionally read-only. Legacy `/api/music/*` requests remain supported and are checked by the roots guard.
 
 The scanner currently handles local music only. In Compose, set `MUSIC_HOST_DIR` to the host library and use `/music` inside the container. Back up the SQLite database before migration 6 and restore that backup if rolling back. The migration keeps unlinked legacy tracks with a null target ID. Rescan after a restart or rename to refresh the displayed snapshot. File operations across multiple tracks are not transactional. Back up the library before confirming writes.
+
+### Music preview jobs
+
+在同一服务进程内，扫描、预览和候选任务共用最近的目标快照。扫描仍是同步操作。页面默认勾选全部曲目，包含尚未展开的行。可取消全选再勾选部分曲目。生成预览时不遍历目录、不联网。在线匹配仅供参考，可随时取消或重试，执行仍采用本地标签。刷新同一浏览器标签页可恢复已提交的任务，需允许会话存储。新增文件不会进入旧快照。曲目变动、扫描过期或服务重启后请重扫。多文件执行可能部分成功，报错后先检查原文件和备份。
+
+1. Scan the local target at `POST /api/scrape-targets/:id/music/scans` or read the latest scan with GET. Use the returned scan ID and track IDs. Submission example for `POST /api/music/preview-jobs` follows.
+
+   ```json
+   {"target_id":7,"scan_id":"123","track_ids":[31,42],"mode":"rename","backup":true}
+   ```
+
+2. Expect HTTP 202 and `data.id`. Empty, duplicate and foreign track IDs are rejected. Poll `GET /api/music/preview-jobs/:job` for status, total, succeeded, failed and error. On `succeeded`, fetch `GET /api/music/preview-jobs/:job/result` once. Check the target, scan, track IDs, mode, backups and destinations. The result ID is the plan ID. A repeated running request returns the same task. A new local preview replaces the previous one for that target.
+3. Optionally repeat step 1's preview request with the same fields and the extra `plan_id` from step 2. This creates a separate online task. It sends title, artist and album to MusicBrainz and derives Cover Art Archive links from release IDs. Check failure counts and per-track warnings even on completion. Failed providers leave the local preview usable. Successful queries cache up to 20 candidates for ten minutes across at most 512 keys per process. Concurrent identical requests share a lookup. Outbound HTTP uses four slots, one start per second for MusicBrainz, a five-second request timeout and a fifteen-second budget including queueing per lookup.
+4. Use `POST /api/music/preview-jobs/:job/cancel` to stop work. Cancelling a local task revokes its plan and online task. Cancelling only matching preserves the local plan. Retry by submitting again. Changing selection, mode, backup or target in the page discards the prior preview. Rescanning revokes the prior snapshot. Jobs and plans expire 24 hours from scan start or on process restart. Keep requests on the same instance.
+5. After explicit review send `POST /api/music/execute` with `target_id`, the local `plan_id` and `confirm: true`. The plan is single-use. Backup defaults to true. A changed file identity, size, mtime or CUE presence requires a fresh scan. This check does not hash audio content. Changes on disk during execution can still interrupt a batch.
+
+The synchronous compatibility endpoint `POST /api/music/preview` accepts a whole target or legacy paths. It may walk directories and no longer queries providers. For a 504, check the actual request path and proxy logs. The initial scan, legacy preview, full result download and execution can still take time. Increasing proxy timeouts is unnecessary for job polling.

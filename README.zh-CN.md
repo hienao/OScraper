@@ -255,4 +255,6 @@ OScraper 的原创源代码和文档采用 [知识共享 署名—禁止演绎 4
 
 在刮削目标中选择本地目录和音乐（`library_type=music`），选择本地根目录或其子目录。点击“扫描音乐”，然后打开音乐处理页面，检查预览并确认执行。重命名需先在目标上启用。MP3、FLAC、M4A 支持标签写入，OGG、Opus、WAV 仅支持扫描和重命名。OpenList 音乐目标只读，暂不支持远程音乐扫描。
 
-`POST /api/scrape-targets/:id/music/scans` 启动扫描，同一路径的 GET 返回最近结果。向 `/api/music/preview` 和 `/api/music/execute` 发送相同的 `target_id`，执行时还需 `plan_id` 和 `confirm: true`。无目标 ID 的旧版 `/music` 入口和 `/api/music/*` 路径模式继续受根目录校验保护。计划最长有效 24 小时，服务重启后需重新预览。
+用 `POST /api/scrape-targets/:id/music/scans` 扫描，同一路径的 GET 返回最近快照。默认全选，包括首批展示的 50 首之外的曲目。可先取消全选再逐首勾选。本地预览与确认执行仅包含已选曲目，默认开启备份。按需在线匹配会将已选曲名、艺术家、专辑发送给 MusicBrainz，候选不会自动写入。
+
+目标处理使用[后台预览任务](docs/operations.md#music-preview-jobs)，同一标签页刷新可恢复。文件变动、服务重启或扫描满 24 小时后请重新扫描。旧版 `/music` 路径入口和同步 `/api/music/preview` 接口仍支持授权根内的路径，可能遍历整个目录。

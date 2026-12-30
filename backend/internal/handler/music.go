@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -24,16 +25,20 @@ import (
 )
 
 type MusicHandler struct {
-	mu        sync.Mutex
-	guard     *music.AccessGuard
-	scans     map[uint]musicScan
-	plans     map[string]musicPlan
-	providers []music.Provider
-	targets   *repository.TargetRepository
-	db        *gorm.DB
+	mu          sync.Mutex
+	guard       *music.AccessGuard
+	scans       map[uint]musicScan
+	jobs        map[string]*musicJob
+	plans       map[string]musicPlan
+	localSlots  chan struct{}
+	onlineSlots chan struct{}
+	providers   []music.Provider
+	targets     *repository.TargetRepository
+	db          *gorm.DB
 }
 type musicScan struct {
 	root      string
+	entries   map[uint]musicEntry
 	ID        string             `json:"id"`
 	TargetID  uint               `json:"target_id"`
 	Status    string             `json:"status"`
@@ -47,9 +52,12 @@ type musicPreviewRequest struct {
 	Paths        []string          `json:"paths"`
 	Mode         string            `json:"mode"`
 	Backup       bool              `json:"backup"`
+	ScanID       json.RawMessage   `json:"scan_id"`
+	TrackIDs     json.RawMessage   `json:"track_ids"`
 	ProviderURLs map[string]string `json:"provider_urls"`
 }
 type musicPlanItem struct {
+	TrackID    uint              `json:"track_id,omitempty"`
 	Source     string            `json:"source"`
 	Tags       music.Tags        `json:"tags"`
 	Candidates []music.Candidate `json:"candidates"`
@@ -60,6 +68,7 @@ type musicPlan struct {
 	root      string
 	ID        string          `json:"id"`
 	TargetID  uint            `json:"target_id,omitempty"`
+	ScanID    string          `json:"scan_id,omitempty"`
 	ReadOnly  bool            `json:"read_only"`
 	Mode      string          `json:"mode"`
 	Backup    bool            `json:"backup"`
@@ -68,7 +77,11 @@ type musicPlan struct {
 }
 
 func NewMusicHandler(db *gorm.DB, roots []string) *MusicHandler {
-	return &MusicHandler{targets: repository.NewTargetRepository(db), db: db, guard: music.NewAccessGuard(roots), scans: make(map[uint]musicScan), plans: make(map[string]musicPlan), providers: music.DefaultProviders()}
+	return &MusicHandler{
+		targets: repository.NewTargetRepository(db), db: db, guard: music.NewAccessGuard(roots),
+		scans: make(map[uint]musicScan), jobs: make(map[string]*musicJob), plans: make(map[string]musicPlan),
+		providers: music.DefaultProviders(), localSlots: make(chan struct{}, 4), onlineSlots: make(chan struct{}, 4),
+	}
 }
 
 func (h *MusicHandler) localTarget(c *gin.Context, id uint) *model.ScrapeTarget {
@@ -116,9 +129,11 @@ func (h *MusicHandler) ScanTarget(c *gin.Context) {
 		response.Conflict(c, "music.busy", "Scan already running")
 		return
 	}
+	h.invalidateMusic(id)
 	h.scans[id] = scan
 	h.mu.Unlock()
-	tracks, err := h.scan(id, root)
+	scan.entries = make(map[uint]musicEntry)
+	tracks, err := h.scan(id, root, scan.entries)
 	scan.Status = "succeeded"
 	scan.Tracks = tracks
 	if err != nil {
@@ -131,23 +146,29 @@ func (h *MusicHandler) ScanTarget(c *gin.Context) {
 	response.Created(c, scan)
 }
 
-func (h *MusicHandler) scan(id uint, root string) ([]model.MusicTrack, error) {
+func (h *MusicHandler) scan(id uint, root string, entries map[uint]musicEntry) ([]model.MusicTrack, error) {
 	paths, err := music.Scan(root)
 	if err != nil {
 		return nil, err
 	}
 	guard := music.NewAccessGuard([]string{root})
 	var tracks []model.MusicTrack
+	var files []musicEntry
 	for _, p := range paths {
 		clean, err := guard.Authorize(p, false)
 		if err != nil || clean != p {
 			return nil, fmt.Errorf("unsafe music path")
+		}
+		info, err := os.Lstat(p)
+		if err != nil || !info.Mode().IsRegular() {
+			return nil, fmt.Errorf("invalid audio file")
 		}
 		tags, err := music.Parse(p)
 		if err != nil {
 			return nil, err
 		}
 		tr := model.MusicTrack{TargetID: &id, Path: p, Artist: tags.Artist, AlbumArtist: tags.AlbumArtist, Album: tags.Album, Title: tags.Title, Genre: tags.Genre, Codec: tags.Codec, TrackNumber: tags.TrackNumber, DiscNumber: tags.DiscNumber, Year: tags.Year, Duration: tags.Duration, Bitrate: tags.Bitrate, SampleRate: tags.SampleRate, Channels: tags.Channels, EmbeddedArtwork: tags.EmbeddedArtwork, Cue: tags.Cue}
+		files = append(files, musicEntry{p, info, tags})
 		tracks = append(tracks, tr)
 	}
 	err = h.db.Transaction(func(tx *gorm.DB) error {
@@ -164,6 +185,9 @@ func (h *MusicHandler) scan(id uint, root string) ([]model.MusicTrack, error) {
 	})
 	if err != nil {
 		return nil, err
+	}
+	for i, t := range tracks {
+		entries[t.ID] = files[i]
 	}
 	return tracks, nil
 }
@@ -208,8 +232,12 @@ func (h *MusicHandler) Roots(c *gin.Context) {
 	response.Success(c, gin.H{"roots": h.guard.Roots()})
 }
 func (h *MusicHandler) Preview(c *gin.Context) {
-	var req musicPreviewRequest
+	req := musicPreviewRequest{Backup: true}
 	if !bindJSON(c, &req) {
+		return
+	}
+	if req.ScanID != nil || req.TrackIDs != nil {
+		response.BadRequest(c, "music.jobs_required", "Use preview-jobs for scan selections")
 		return
 	}
 	guard := h.guard
@@ -273,12 +301,7 @@ func (h *MusicHandler) Preview(c *gin.Context) {
 				plan.Items = append(plan.Items, musicPlanItem{Source: p, Warnings: []string{e.Error()}})
 				continue
 			}
-			item := musicPlanItem{Source: clean, Tags: t, Target: filepath.Join(filepath.Dir(clean), safeName(t)+filepath.Ext(clean))}
-			if t.Cue {
-				item.Warnings = append(item.Warnings, "CUE detected, track splitting is pending and execution is blocked")
-			}
-			item.Candidates, _ = music.Matcher{Providers: h.providers}.Match(c.Request.Context(), t)
-			plan.Items = append(plan.Items, item)
+			plan.Items = append(plan.Items, newMusicItem(clean, t))
 		}
 	}
 	h.mu.Lock()
@@ -290,6 +313,13 @@ func (h *MusicHandler) Preview(c *gin.Context) {
 	h.plans[plan.ID] = plan
 	h.mu.Unlock()
 	response.Success(c, plan)
+}
+func newMusicItem(path string, t music.Tags) musicPlanItem {
+	item := musicPlanItem{Source: path, Tags: t, Target: filepath.Join(filepath.Dir(path), safeName(t)+filepath.Ext(path))}
+	if t.Cue {
+		item.Warnings = []string{"CUE detected, track splitting is pending and execution is blocked"}
+	}
+	return item
 }
 func safeName(t music.Tags) string {
 	parts := []string{t.Artist, t.Album}
@@ -314,6 +344,7 @@ func (h *MusicHandler) Execute(c *gin.Context) {
 	}
 	h.mu.Lock()
 	p, ok := h.plans[req.PlanID]
+	scan := h.scans[p.TargetID]
 	h.mu.Unlock()
 	if !ok || time.Now().After(p.ExpiresAt) {
 		response.Conflict(c, "music.preview_expired", "Music preview is missing or expired")
@@ -350,7 +381,12 @@ func (h *MusicHandler) Execute(c *gin.Context) {
 			return
 		}
 		seen[i.Target] = true
-		if clean, e := guard.Authorize(i.Source, false); e != nil || clean != i.Source {
+		if p.ScanID != "" {
+			if scan.ID != p.ScanID || !scan.entries[i.TrackID].valid(guard) {
+				response.Conflict(c, "music.rescan", "File changed. Rescan music")
+				return
+			}
+		} else if clean, e := guard.Authorize(i.Source, false); e != nil || clean != i.Source {
 			response.Forbidden(c, "music.path_not_allowed", "Source unavailable")
 			return
 		}
@@ -377,13 +413,21 @@ func (h *MusicHandler) Execute(c *gin.Context) {
 	}
 	h.mu.Lock()
 	_, ok = h.plans[p.ID]
+	ok = ok && time.Now().Before(p.ExpiresAt)
 	delete(h.plans, p.ID)
+	if ok && p.ScanID != "" {
+		h.invalidateMusic(p.TargetID)
+	}
 	h.mu.Unlock()
 	if !ok {
 		response.Conflict(c, "music.used", "Plan already used")
 		return
 	}
 	for _, i := range p.Items {
+		if p.ScanID != "" && !scan.entries[i.TrackID].valid(guard) {
+			response.Conflict(c, "music.rescan", "File changed. Rescan music")
+			return
+		}
 		if p.Backup {
 			src, e := os.Open(i.Source)
 			if e != nil {

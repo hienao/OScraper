@@ -138,6 +138,10 @@ func New(cfg *config.Config, db *gorm.DB, logManager *logging.Manager, dependenc
 		{
 			music.GET("/roots", musicHandler.Roots)
 			music.POST("/preview", musicHandler.Preview)
+			music.POST("/preview-jobs", musicHandler.StartMusicJob)
+			music.GET("/preview-jobs/:job", musicHandler.MusicStatus)
+			music.GET("/preview-jobs/:job/result", musicHandler.MusicResult)
+			music.POST("/preview-jobs/:job/cancel", musicHandler.CancelMusicJob)
 			music.POST("/execute", musicHandler.Execute)
 			music.GET("/providers", musicHandler.Providers)
 			music.GET("/artwork", musicHandler.Artwork)

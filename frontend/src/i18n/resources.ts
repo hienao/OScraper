@@ -62,6 +62,7 @@ const en = {
     errors: {
       invalidResponse: 'The server returned an invalid response.', requestFailed: 'Request failed.',
       codes: {
+        music: { selection: 'Select tracks from the latest scan.', rescan: 'The scan or files changed, expired or became unavailable. Rescan the target.', unavailable: 'Target or operation unavailable.', preview_expired: 'Generate a new preview before confirming.' },
         auth: { invalid_credentials: 'Invalid username or password.', token_missing: 'Please sign in.', token_invalid: 'Your session is invalid or expired.', token_revoked: 'Your session has ended. Please sign in again.', setup_required: 'Complete administrator setup first.', admin_required: 'Administrator permission is required.' },
         connection: { not_found: 'OpenList connection not found.', invalid_id: 'Connection ID is invalid.', job_active: 'Wait for active jobs before changing this connection.' },
         target: { not_found: 'Scrape target not found.', invalid_id: 'Target ID is invalid.', invalid_path: 'Storage path is invalid.', invalid_library_type: 'The media type is invalid.', invalid_source_type: 'The storage source is invalid.', connection_required: 'Choose an OpenList connection.', local_root_overlap: 'This local root overlaps another enabled target.', path_outside_root: 'The path is outside the scrape target root.', path_outside_account: 'The path is outside the OpenList account root.', connection_disabled: 'The OpenList connection is disabled.', job_active: 'Wait for active jobs before changing this target.' },
@@ -141,6 +142,7 @@ const zhCN = {
     errors: {
       invalidResponse: '服务端返回了无效响应。', requestFailed: '请求失败。',
       codes: {
+        music: { selection: '请选择最近一次扫描中的曲目。', rescan: '扫描或文件已变化、过期或不可用，请重新扫描目标。', unavailable: '目标或操作不可用。', preview_expired: '请重新生成预览后再确认。' },
         auth: { invalid_credentials: '用户名或密码错误。', token_missing: '请先登录。', token_invalid: '会话无效或已过期。', token_revoked: '会话已失效，请重新登录。', setup_required: '请先完成管理员初始化。', admin_required: '需要管理员权限。' },
         connection: { not_found: 'OpenList 连接不存在。', invalid_id: '连接 ID 无效。', job_active: '请等待活动作业完成后再修改连接。' },
         target: { not_found: '刮削目标不存在。', invalid_id: '目标 ID 无效。', invalid_path: '存储路径无效。', invalid_library_type: '媒体类型无效。', invalid_source_type: '存储来源无效。', connection_required: '请选择 OpenList 连接。', local_root_overlap: '该本地根目录与另一个已启用目标重叠。', path_outside_root: '路径超出了刮削目标根目录。', path_outside_account: '路径超出了 OpenList 账号根目录。', connection_disabled: 'OpenList 连接已停用。', job_active: '请等待活动作业完成后再修改目标。' },
