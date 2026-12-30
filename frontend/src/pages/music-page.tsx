@@ -148,8 +148,8 @@ function MusicProcessor({ id }: { id: number }) {
         </Button>
       </div>
       {progress && <div className="mt-4 space-y-2" role="status">
-        <p>{t(progress.online ? 'music.online' : 'music.preview')} · {t('music.job_' + progress.status)} · {t('music.progress', { ...progress })}</p>
-        <Progress aria-label={t('music.preview')} max={progress.total} value={progress.succeeded + progress.failed} />
+        <p>{t(progress.online ? 'music.online' : 'music.preview')} · {t('music.job_' + progress.status)} · {t('music.progress', { ...progress })} {progress.skipped ? t('music.skipped', { count: progress.skipped }) : ''}</p>
+        <Progress aria-label={t('music.preview')} max={progress.total} value={progress.succeeded + progress.failed + (progress.skipped ?? 0)} />
         {progress.error && <Message variant="warning">{progress.reason === 'format' ? t('music.formats') : progress.status === 'failed' ? t('music.scanHint') : progress.error + ' ' + t('music.onlineHint')}</Message>}
         {running && <Button className={control} variant="outline" disabled={busy} onClick={jobs.cancel}>{t('music.cancel')}</Button>}
       </div>}
@@ -162,8 +162,10 @@ function MusicProcessor({ id }: { id: number }) {
           <Button className={control} variant="outline" disabled={busy || running} onClick={() => jobs.submit(plan.id)}>
             {progress?.online ? t('music.retryOnline') : t('music.online')}
           </Button>
+          {progress?.online && progress.failed > 0 && progress.status === 'succeeded' &&
+            <Button className={control + ' ms-2'} disabled={busy || running} onClick={() => jobs.submit(plan.id, true)}>{t('music.retryFailed')}</Button>}
         </div>}
-        {items.slice(0, reviewLimit).map(item => <Change key={item.source} item={item} match={matches.get(item.track_id)} mode={mode} />)}
+        {items.slice(0, reviewLimit).map(item => <Change key={item.source} item={item} match={matches.get(item.track_id)} mode={mode} disabled={busy || running} choose={jobs.choose} />)}
         {items.length > reviewLimit && <Button className={control} variant="outline" onClick={() => setReviewLimit(reviewLimit + 50)}>{t('music.more')}</Button>}
         {!items.length || blocked ? <Message variant="warning">{t(items.length ? 'music.blocked' : 'music.noItems')}</Message> :
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -202,11 +204,11 @@ function MusicProcessor({ id }: { id: number }) {
   </>
 }
 
-function Change({ item, match, mode }: { item: PlanItem; match?: PlanItem; mode: Mode }) {
+function Change({ item, match, mode, disabled, choose }: { disabled: boolean; choose: (track: number, key: string) => void; item: PlanItem; match?: PlanItem; mode: Mode }) {
   const { t } = useTranslation()
   const tags = item.tags
   const candidates = match?.candidates ?? item.candidates
-  return <article className="space-y-3 rounded-xl border border-neutral-200 p-4 dark:border-neutral-800">
+  return <article className="min-w-0 [overflow-wrap:anywhere] space-y-3 rounded-xl border border-neutral-200 p-4 dark:border-neutral-800">
     <dl className="grid gap-3 md:grid-cols-2">
       <div><dt className={muted}>{t('music.before')}</dt><dd className="break-all">{item.source}</dd></div>
       <div><dt className={muted}>{t('music.after')}</dt><dd className="break-all font-medium text-emerald-700 dark:text-emerald-400">
@@ -214,9 +216,20 @@ function Change({ item, match, mode }: { item: PlanItem; match?: PlanItem; mode:
       </dd></div>
     </dl>
     {mode !== 'rename' && tags && <p>{t('music.rewrite')} · {[tags.Title, tags.Artist, tags.Album, tags.TrackNumber, tags.Year, tags.Genre].filter(Boolean).join(' · ')}</p>}
-    {candidates?.length ? candidates.map((c, index) => <p key={index} className={muted}>
-      {c.Provider} · {c.Title} · {c.Artist} {c.Album} · {t('music.confidence')} {confidence(c.Confidence)}
-    </p>) : match && <p className={muted}>{t('music.noMatch')}</p>}
+    {item.selected && <p className="font-semibold">{t('music.chosen')} · {item.candidates?.find(c => c.key === item.selected)?.Provider}</p>}
+    {item.before && tags && (['Title', 'Artist', 'Album', 'Year'] as const).map(field => item.before![field] !== tags[field] &&
+      <p key={field}>{t('music.' + field.toLowerCase() + 'Field')} · {item.before![field] || '—'} → <strong>{tags[field] || '—'}</strong></p>)}
+    {(match?.match || item.match) && <p className={muted}>{t('music.state_' + (match?.match || item.match))}</p>}
+    {candidates?.map((c, index) => <div key={c.key ?? index} className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+      {c.ArtworkURL && <img key={c.ArtworkURL} src={c.ArtworkURL} alt="" width={56} height={56} className="rounded-md object-cover"
+        loading="lazy" decoding="async" referrerPolicy="no-referrer" onError={event => { event.currentTarget.hidden = true }} />}
+      <p className={muted + ' min-w-0 flex-1 basis-44'}>{c.Provider} · {c.Title} · {c.Artist} {c.Album}{!!c.Year && ' · ' + c.Year} · {t('music.confidence')} {confidence(c.Confidence)}
+        {c.Explanation && ' · ' + c.Explanation.split(',').map(field => t('music.' + field + 'Field')).join(' / ')}</p>
+      {match && c.key && item.track_id && <Button className={control} variant="outline" disabled={disabled || item.selected === c.key}
+        onClick={() => choose(item.track_id!, c.key!)}>{t(item.selected === c.key ? 'music.chosen' : 'music.use')}</Button>}
+    </div>)}
+    {item.selected && <Button className={control} disabled={disabled || !match} variant="outline" onClick={() => choose(item.track_id!, '')}>{t('music.restore')}</Button>}
+    {match && !match.match && !candidates?.length && <p className={muted}>{t('music.noMatch')}</p>}
     {(match?.warnings ?? item.warnings)?.map(w => <Message key={w} variant="warning">{w}</Message>)}
   </article>
 }

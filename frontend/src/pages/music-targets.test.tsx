@@ -416,3 +416,44 @@ it('rejects a result for an unselected track even when the job and plan IDs matc
   await screen.findByText('预览目标不匹配')
   expect(screen.queryByText('确认执行')).toBeNull()
 })
+
+it('creates a replacement preview with an opaque candidate key and confirms only the new plan', async () => {
+  mount('/music?target_id=7')
+  fireEvent.click(await button('生成预览'))
+  await button('确认执行')
+  const match = { ...job, online: true, id: 'match' }
+  mock('POST ' + jobs, match)
+  mock('GET ' + jobs + '/match', match)
+  const item = { ...plan.items[0], candidates: [{ ...plan.items[0].candidates[0], key: 'opaque', Year: 2021, ArtworkURL: 'https://p2.music.126.net/x/1.jpg' }] }
+  mock('GET ' + jobs + '/match/result', { ...plan, items: [item] })
+  fireEvent.click(await button('在线匹配候选'))
+  const url = 'POST ' + jobs + '/match/select'
+  const finish = pending(url)
+  const cover = (await screen.findByText(/候选.*2021/)).parentElement!.querySelector('img')!
+  expect(cover).toHaveAttribute('referrerpolicy', 'no-referrer')
+  fireEvent.error(cover)
+  expect(cover).not.toBeVisible()
+  fireEvent.click(await button('用此候选预览'))
+  await waitFor(() => expect(calls(url)[0]?.body).toEqual({ target_id: 7, scan_id: '11', plan_id: plan.id, choices: { 1: 'opaque' } }))
+  expect(await button('确认执行')).toBeDisabled()
+  await act(async () => finish({ ...plan, id: 'changed', items: [{ ...item, selected: 'opaque', target: '新曲.mp3', before: { Title: '旧名' }, tags: { Title: '新曲' } }] }))
+  await screen.findByText('新曲.mp3')
+  expect(calls('POST ' + execute)).toHaveLength(0)
+  mock('POST ' + execute, { executed: true, plan_id: 'changed' })
+  fireEvent.click(await button('确认执行'))
+  await waitFor(() => expect(calls('POST ' + execute)[0]?.body).toMatchObject({ confirm: true, plan_id: 'changed' }))
+})
+
+it('retries only failures from the completed matching job', async () => {
+  mount('/music?target_id=7')
+  fireEvent.click(await button('生成预览'))
+  await button('确认执行')
+  const failed = { ...job, online: true, id: 'failed', succeeded: 0, failed: 1 }
+  mock('POST ' + jobs, failed)
+  mock('GET ' + jobs + '/failed', failed)
+  mock('GET ' + jobs + '/failed/result', { ...plan, items: [{ ...plan.items[0], match: 'failed', candidates: [] }] })
+  fireEvent.click(await button('在线匹配候选'))
+  await screen.findByText('查询失败')
+  fireEvent.click(await button('只重试失败曲目'))
+  await waitFor(() => expect(calls('POST ' + jobs)[2]?.body).toMatchObject({ retry_job: 'failed', plan_id: plan.id }))
+})

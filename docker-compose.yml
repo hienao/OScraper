@@ -15,6 +15,11 @@ services:
       MEDIA_GID: ${MEDIA_GID:-}
       LOCAL_MEDIA_ROOT: ${LOCAL_MEDIA_ROOT:-/media}
       LOCAL_MEDIA_ROOTS: "${LOCAL_MEDIA_ROOTS:-}"
+      # Optional HTTPS overrides. Empty URLs use anonymous built-ins and ignore tokens.
+      MUSIC_NETEASE_URL: ${MUSIC_NETEASE_URL:-}
+      MUSIC_NETEASE_TOKEN: ${MUSIC_NETEASE_TOKEN:-}
+      MUSIC_QQMUSIC_URL: ${MUSIC_QQMUSIC_URL:-}
+      MUSIC_QQMUSIC_TOKEN: ${MUSIC_QQMUSIC_TOKEN:-}
       MUSIC_MEDIA_ROOTS: ${MUSIC_MEDIA_ROOTS:-/media/music,/music}
       UMASK: "${UMASK:-002}"
       API_LOG_QUEUE_SIZE: ${API_LOG_QUEUE_SIZE:-5000}

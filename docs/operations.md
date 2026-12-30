@@ -104,7 +104,7 @@ The scanner currently handles local music only. In Compose, set `MUSIC_HOST_DIR`
 
 ### Music preview jobs
 
-在同一服务进程内，扫描、预览和候选任务共用最近的目标快照。扫描仍是同步操作。页面默认勾选全部曲目，包含尚未展开的行。可取消全选再勾选部分曲目。生成预览时不遍历目录、不联网。在线匹配仅供参考，可随时取消或重试，执行仍采用本地标签。刷新同一浏览器标签页可恢复已提交的任务，需允许会话存储。新增文件不会进入旧快照。曲目变动、扫描过期或服务重启后请重扫。多文件执行可能部分成功，报错后先检查原文件和备份。
+在同一服务进程内，扫描、预览和候选任务共用最近的目标快照。扫描仍是同步操作。页面默认勾选全部曲目，包含尚未展开的行。可取消全选再勾选部分曲目。生成预览时不遍历目录、不联网。主动在线匹配默认优先网易云，失败后依次尝试 QQ 音乐、iTunes 中国区和 MusicBrainz，可取消或重试。默认保留本地标签，手选候选、重新预览并确认后才会应用。刷新同一浏览器标签页可恢复已提交的任务，需允许会话存储。新增文件不会进入旧快照。曲目变动、扫描过期或服务重启后请重扫。多文件执行可能部分成功，报错后先检查原文件和备份。
 
 1. Scan the local target at `POST /api/scrape-targets/:id/music/scans` or read the latest scan with GET. Use the returned scan ID and track IDs. Submission example for `POST /api/music/preview-jobs` follows.
 
@@ -113,8 +113,46 @@ The scanner currently handles local music only. In Compose, set `MUSIC_HOST_DIR`
    ```
 
 2. Expect HTTP 202 and `data.id`. Empty, duplicate and foreign track IDs are rejected. Poll `GET /api/music/preview-jobs/:job` for status, total, succeeded, failed and error. On `succeeded`, fetch `GET /api/music/preview-jobs/:job/result` once. Check the target, scan, track IDs, mode, backups and destinations. The result ID is the plan ID. A repeated running request returns the same task. A new local preview replaces the previous one for that target.
-3. Optionally repeat step 1's preview request with the same fields and the extra `plan_id` from step 2. This creates a separate online task. It sends title, artist and album to MusicBrainz and derives Cover Art Archive links from release IDs. Check failure counts and per-track warnings even on completion. Failed providers leave the local preview usable. Successful queries cache up to 20 candidates for ten minutes across at most 512 keys per process. Concurrent identical requests share a lookup. Outbound HTTP uses four slots, one start per second for MusicBrainz, a five-second request timeout and a fifteen-second budget including queueing per lookup.
+3. Optionally repeat step 1's preview request with the same fields and the extra `plan_id` from step 2. This creates a separate online task. It sends title, artist and album to enabled sources in priority order, stopping at the first usable candidate list. Check failure counts and per-track warnings even on completion. Failed providers leave the local preview usable. Successful queries cache up to 20 candidates for ten minutes across at most 512 keys per process. Concurrent identical requests share a lookup. Four online jobs can run at once. Each lookup allows five seconds for HTTP and fifteen seconds including queueing.
 4. Use `POST /api/music/preview-jobs/:job/cancel` to stop work. Cancelling a local task revokes its plan and online task. Cancelling only matching preserves the local plan. Retry by submitting again. Changing selection, mode, backup or target in the page discards the prior preview. Rescanning revokes the prior snapshot. Jobs and plans expire 24 hours from scan start or on process restart. Keep requests on the same instance.
 5. After explicit review send `POST /api/music/execute` with `target_id`, the local `plan_id` and `confirm: true`. The plan is single-use. Backup defaults to true. A changed file identity, size, mtime or CUE presence requires a fresh scan. This check does not hash audio content. Changes on disk during execution can still interrupt a batch.
 
 The synchronous compatibility endpoint `POST /api/music/preview` accepts a whole target or legacy paths. It may walk directories and no longer queries providers. For a 504, check the actual request path and proxy logs. The initial scan, legacy preview, full result download and execution can still take time. Increasing proxy timeouts is unnecessary for job polling.
+
+### Music metadata sources
+
+Only authenticated administrators who have completed setup can manage music. The Settings page reads and saves the complete ordered list with GET/PUT `/api/music/providers`. Only names and enabled flags persist in SQLite (`music.providers.v1`). Without a saved setting, all four sources are enabled in this order — NetEase Cloud Music, QQ Music, iTunes CN, MusicBrainz. Saved order and switches are preserved. Sources missing from an existing list are appended disabled. Local preview never invokes a provider. Settings changes apply to new jobs. Cancel existing jobs before withdrawing permission. The Test action uses POST `/api/music/providers/:name/test`, even for a disabled but configured source. It bypasses cached results and sends only a fixed Beethoven / Fur Elise query. A valid empty list indicates a working search endpoint. Tests do not request details or covers. A successful test cannot guarantee catalog coverage.
+
+- [MusicBrainz recording search](https://musicbrainz.org/doc/MusicBrainz_API/Search) uses JSON, a project contact User-Agent and at most one start per second. Check [service plans](https://musicbrainz.org/doc/MusicBrainz_API/FAQ) for commercial use and [rate limits](https://musicbrainz.org/doc/MusicBrainz_API/Rate_Limiting) for shared IPs.
+- [iTunes Search](https://performance-partners.apple.com/search-api) requests up to five songs from the CN storefront at intervals of at least 3.1 seconds. Check Apple's terms before enabling. The adapter ignores promotional clips.
+- NetEase uses anonymous HTTPS GET on `music.163.com/api/search/get/web`. Up to five unique song IDs are sent together to `/api/song/detail` when the search lacks a year, cover, artist or album. This optional step has a three-second budget and separate cache and backoff. Search hits survive detail errors.
+- QQ uses anonymous HTTPS GET on `c.y.qq.com/soso/fcgi-bin/client_search_cp`. Require success codes and a structured `data.song.list`. HTTP 200 may still indicate a cross-origin denial. Neither service needs login, cookies, keys or signatures. Both can change or deny access. Each built-in Chinese search and detail endpoint starts at most one request per second per process. Disable unavailable services or use an authorized gateway.
+
+Matching sends selected titles, artists and albums, which can come from filenames. Only use services you are authorized to query. Browsers may contact external cover hosts (NetEase, QQ, Apple or Cover Art Archive) without a Referer. Images are display-only and failures do not affect selection. No audio or lyric requests are made.
+
+Leave gateway variables empty for built-ins. Each URL replaces the corresponding built-in. Invalid overrides disable that source. Tokens are ignored without a valid custom URL and never sent to built-ins. Use separate server-side HTTPS URLs, without credentials, query or fragment. Redirects are rejected. Example server environment (replace placeholders, restart the backend, then test and enable the sources):
+
+```dotenv
+MUSIC_NETEASE_URL=https://metadata.example.org/netease/search
+MUSIC_NETEASE_TOKEN=
+MUSIC_QQMUSIC_URL=https://metadata.example.org/qq/search
+MUSIC_QQMUSIC_TOKEN=
+```
+
+Each gateway receives GET with URL-encoded `title`, `artist`, `album` and optional `Authorization: Bearer <token>`. Keep secrets outside source control. Restrict server egress to trusted destinations and redact query strings and authorization headers in proxy logs. Submitted URLs and tokens are ignored. Return HTTP 200 with at most 1 MiB of JSON. Use string IDs, an empty array for no hits and non-2xx for upstream failures. Example response:
+
+```json
+{"results":[{"id":"123","title":"曲名","artist":"歌手","album":"专辑","year":2021}]}
+```
+
+Search and tests share per-source throttling in one process (300 ms minimum for each gateway). A 429 or 503 records a cooldown and allows immediate fallback. Check `reason` and `resume_at` for load shedding such as `search-shed` or `global`. Respect Retry-After seconds or HTTP date. Consecutive failures defer the next request by 1 then 2 seconds plus under 250 ms jitter. From the third failure, pause for at least one minute. A longer Retry-After wins. There is no busy retry loop. On recovery, retry failed tracks. Coordinate quotas separately across multiple instances.
+
+Track states are `unattempted` (no enabled source), `empty` (no hits), `matched`, `partial` (fallback succeeded), `incomplete` (errors plus empty responses) and `failed`. Add `retry_job` with the completed online job ID to the same online request to search only failed and incomplete tracks. Successful results and their keys remain available. The browser remembers job IDs and selection in session storage for refresh recovery.
+
+POST `/api/music/preview-jobs/:job/select` against the completed online job, for example:
+
+```json
+{"target_id":7,"scan_id":"123","plan_id":"current-plan-id","choices":{"31":"candidate-key","42":""}}
+```
+
+Use the candidate's opaque `key` from that track, never an external ID. Empty restores scan tags. Omitted tracks retain previous choices. The server rechecks the files and replaces the plan ID. Only nonempty title, artist, album and a valid release year can come from the candidate. Missing fields retain local values. Scores compare trimmed case-insensitive title (50%), artist (30%) and album (20%). Check the new preview before confirming its new ID. Rename-only uses the chosen fields for the path alone. M4A needs a standard moov/udta/meta/ilst structure. A fast-start file may have its metadata moved to the end to preserve media offsets. Keep backups enabled.

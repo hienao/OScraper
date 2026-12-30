@@ -1,3 +1,4 @@
+import { MusicSources } from './music-sources'
 import { Check, Refresh, Settings } from '@appica/icons-react'
 import { Button } from '@appica/ui-react/button'
 import { Input } from '@appica/ui-react/input'
@@ -145,6 +146,7 @@ export function SettingsPage() {
           <div className="flex justify-end"><Button type="submit" className="gap-2" disabled={save.isPending}>{save.isPending ? t('settings.saving') : <><Check size={16} />{t('common.save')}</>}</Button></div>
         </form>}
       </Panel>
+      <MusicSources />
     </div>
   )
 }
