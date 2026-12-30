@@ -1,0 +1,153 @@
+import { useEffect, useRef, useState } from 'react'
+import { useMutation, useQuery } from '@tanstack/react-query'
+import { useTranslation } from 'react-i18next'
+import type { MusicScan } from '@/api/services'
+import { apiRequest } from '@/api/client'
+
+export type Mode = 'rename' | 'tags' | 'tags_and_rename'
+export interface PlanItem {
+  track_id?: number
+  source: string
+  target: string
+  warnings?: string[]
+  tags?: { Title: string; Artist: string; Album: string; TrackNumber: number; Year: number; Genre: string }
+  candidates?: { Provider: string; Title: string; Artist: string; Album: string; Confidence: number }[]
+}
+export interface Plan {
+  id: string
+  scan_id?: string
+  target_id?: number
+  read_only: boolean
+  mode: Mode
+  backup: boolean
+  items: PlanItem[] | null
+  expires_at?: string
+}
+
+interface Progress {
+  id: string
+  target_id: number
+  scan_id: string
+  plan_id?: string
+  online: boolean
+  total: number
+  succeeded: number
+  failed: number
+  reason?: string
+  error?: string
+  status: 'running' | 'failed' | 'cancelled' | 'succeeded'
+}
+interface Session {
+  target: number
+  scan: string
+  mode: Mode
+  backup: boolean
+  ids: number[]
+  local: string
+  online?: string
+}
+
+const url = '/api/music/preview-jobs'
+const key = 'music-preview-job'
+function restore(): Session | undefined {
+  try {
+    const value = JSON.parse(sessionStorage.getItem(key) || 'null')
+    if (value?.local && Array.isArray(value.ids)) return value
+  } catch { /* Storage may be disabled. */ }
+}
+function save(value?: Session) {
+  try {
+    if (value) sessionStorage.setItem(key, JSON.stringify(value))
+    else sessionStorage.removeItem(key)
+  } catch { /* An oversized selection can still run in this tab. */ }
+}
+const stop = (id: string) => apiRequest(`${url}/${encodeURIComponent(id)}/cancel`, { method: 'POST' })
+
+function useResult(session: Session | undefined, online: boolean, planId?: string) {
+  const { t } = useTranslation()
+  const job = online ? session?.online : session?.local
+  return useQuery<{ progress: Progress; plan?: Plan }>({
+    queryKey: ['music-preview', session?.target, session?.scan, job, online],
+    enabled: !!job && (!online || !!planId),
+    retry: false,
+    gcTime: 0,
+    refetchInterval: q => !q.state.error && q.state.data?.progress.status === 'running' ? 750 : false,
+    queryFn: async ({ signal }) => {
+      const path = url + '/' + encodeURIComponent(job!)
+      const progress = await apiRequest<Progress>(path, { signal })
+      if (!session || progress.id !== job || progress.target_id !== session.target || progress.scan_id !== session.scan ||
+        progress.online !== online || progress.total !== session.ids.length) throw new Error(t('music.mismatch'))
+      if (progress.status !== 'succeeded') return { progress }
+      const plan = await apiRequest<Plan>(path + '/result', { signal })
+      const ids = new Set(session.ids)
+      if (!plan.id || plan.id !== progress.plan_id || (online && plan.id !== planId) || plan.target_id !== session.target ||
+        plan.scan_id !== session.scan || plan.mode !== session.mode || plan.backup !== session.backup ||
+        plan.items?.length !== ids.size || !plan.items.every(item => item.track_id && ids.delete(item.track_id))) throw new Error(t('music.mismatch'))
+      return { progress, plan }
+    },
+  })
+}
+
+export function useMusicJobs(target: number, scan: MusicScan | null | undefined, rename: boolean) {
+  const { t } = useTranslation()
+  const [saved, setSaved] = useState(restore)
+  const session = saved && saved.target === target && saved.scan === scan?.id ? saved : undefined
+  const [selection, setSelection] = useState<{ scan?: string; ids: number[] }>()
+  const selected = new Set(selection && selection.scan === scan?.id ? selection.ids : session?.ids ?? scan?.tracks?.map(track => track.id))
+  const [choice, setMode] = useState<Mode>(saved?.target === target ? saved.mode : 'rename')
+  const [backup, setBackup] = useState(saved?.target === target ? saved.backup : true)
+  const mode = rename ? choice : 'tags'
+  const active = session?.mode === mode && session.backup === backup ? session : undefined
+  const local = useResult(active, false)
+  const online = useResult(active, true, local.data?.plan?.id)
+  const mounted = useRef(false)
+  useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
+  useEffect(() => {
+    if (saved && (saved.target !== target || (scan && saved.scan !== scan.id))) {
+      void stop(saved.local).catch(() => {})
+      save()
+      setSaved(undefined)
+    }
+  }, [saved, target, scan])
+
+  const cancel = useMutation({ mutationFn: stop })
+  const start = useMutation({
+    mutationFn: async (plan_id?: string) => {
+      const ids = [...selected]
+      const body = { target_id: target, scan_id: scan!.id, track_ids: ids, mode, backup, plan_id }
+      const job = await apiRequest<Progress>(url, { method: 'POST', body })
+      if (!job.id || job.target_id !== target || job.scan_id !== scan!.id || job.online !== !!plan_id) throw new Error(t('music.mismatch'))
+      if (!mounted.current) { await stop(job.id); return }
+      const next: Session = { target, scan: scan!.id, mode, backup, ids, local: plan_id ? active!.local : job.id, online: plan_id ? job.id : undefined }
+      save(next)
+      setSaved(next)
+    },
+  })
+  function clear() {
+    if (session) {
+      setSelection({ scan: session.scan, ids: [...selected] })
+      cancel.mutate(session.local)
+      setSaved(undefined)
+      if (restore()?.local === session.local) save()
+    }
+    start.reset()
+  }
+  const current = active?.online ? online : local
+  const progress = current.data?.progress
+  return {
+    selected, mode, backup, setMode, setBackup, clear, progress,
+    select: (ids: number[]) => setSelection({ scan: scan?.id, ids }),
+    submit: (plan?: string) => start.mutate(plan),
+    cancel: () => {
+      if (progress) cancel.mutate(progress.id, { onSuccess: () => void current.refetch() })
+    },
+    pending: start.isPending || cancel.isPending,
+    running: !!active && !local.error && !current.error && (!progress || progress.status === 'running'),
+    error: start.error || cancel.error || local.error || online.error,
+    plan: (!start.isPending || start.variables) && !local.error && progress?.reason !== 'rescan' ? local.data?.plan : undefined,
+    matches: online.data?.plan?.items,
+  }
+}

@@ -8,10 +8,12 @@ import { MusicPage } from './music-page'
 
 const target = { id: 7, name: '唱片库', library_type: 'music', root_path: '/music', source_type: 'local', enabled: true, rename_enabled: true }
 const scan = { id: '11', target_id: 7, status: 'succeeded', tracks: [{ id: 1, title: '曲目甲', artist: '歌手甲' }] }
-const plan = { id: 'plan7', target_id: 7, mode: 'rename', backup: true, read_only: false, items: [{ source: 'a.mp3', target: 'b.mp3', candidates: [{ Title: '候选', Artist: '歌手甲', Provider: 'MusicBrainz', Confidence: 0.92 }] }] }
+const plan = { scan_id: '11', id: 'plan7', target_id: 7, mode: 'rename', backup: true, read_only: false, items: [{ track_id: 1, source: 'a.mp3', target: 'b.mp3', candidates: [{ Title: '候选', Artist: '歌手甲', Provider: 'MusicBrainz', Confidence: 0.92 }] }] }
 const base = '/api/scrape-targets'
 const scans = `${base}/7/music/scans`
 const preview = '/api/music/preview'
+const jobs = '/api/music/preview-jobs'
+const job = { id: 'p', target_id: 7, scan_id: '11', status: 'succeeded', total: 1, succeeded: 1, failed: 0, online: false, plan_id: plan.id }
 const execute = '/api/music/execute'
 const routes = new Map<string, () => Response | Promise<Response>>()
 const requests: { key: string; body?: unknown; auth: string | null }[] = []
@@ -36,7 +38,12 @@ const button = (name: string) => screen.findByRole('button', { name })
 beforeEach(async () => {
   await i18n.changeLanguage('zh-CN')
   writeAccessToken('test')
+  sessionStorage.clear()
   routes.clear()
+  mock('POST ' + jobs, job)
+  mock('GET ' + jobs + '/p', job)
+  mock('GET ' + jobs + '/p/result', plan)
+  mock('POST ' + jobs + '/p/cancel', { cancelled: true })
   requests.length = 0
   vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} }))
   vi.stubGlobal('fetch', async (path: string, init: RequestInit) => {
@@ -119,7 +126,7 @@ it('shows a rejected scan and allows retry after a failed snapshot', async () =>
 })
 
 it('opens the correct target and executes only its explicitly confirmed preview', async () => {
-  mock('POST ' + preview, { ...plan, mode: 'tags' })
+  mock('GET ' + jobs + '/p/result', { ...plan, mode: 'tags', items: [{ ...plan.items[0], candidates: [] }] })
   const { router } = mount()
   fireEvent.click(await button('打开音乐处理'))
   await screen.findByText('曲目甲 · 歌手甲')
@@ -128,10 +135,18 @@ it('opens the correct target and executes only its explicitly confirmed preview'
   expect(screen.queryByLabelText('本地目录')).toBeNull()
   await selectOption('执行模式', '只改标签')
   fireEvent.click(await button('生成预览'))
+  await button('确认执行')
+  expect(screen.queryByText(/MusicBrainz.*候选/)).toBeNull()
+  const match = { ...job, id: 'm', online: true }
+  mock('POST ' + jobs, match)
+  mock('GET ' + jobs + '/m', match)
+  mock('GET ' + jobs + '/m/result', { ...plan, mode: 'tags', items: [{ ...plan.items[0], source: 'ignored.mp3' }] })
+  fireEvent.click(await button('在线匹配候选'))
   await screen.findByText(/MusicBrainz.*候选.*置信度 92%/)
+  expect(screen.queryByText('ignored.mp3')).toBeNull()
   expect(screen.getByText('路径不变')).toBeVisible()
   expect(calls('POST ' + scans)).toHaveLength(0)
-  expect(calls('POST ' + preview)[0].body).toEqual({ target_id: 7, mode: 'tags', backup: true })
+  expect(calls('POST ' + jobs)[0].body).toEqual({ target_id: 7, scan_id: '11', track_ids: [1], mode: 'tags', backup: true })
   expect(calls('POST ' + execute)).toHaveLength(0)
   fireEvent.click(await button('确认执行'))
   await screen.findByText('执行完成')
@@ -141,16 +156,16 @@ it('opens the correct target and executes only its explicitly confirmed preview'
 })
 
 it('ignores late preview data when switching targets', async () => {
-  const finish = pending('POST ' + preview)
+  const finish = pending('POST ' + jobs)
   mock('GET /api/music/roots?target_id=8', { roots: ['/music'] })
   mock('GET ' + base + '/8', { ...target, id: 8 })
   mock('GET ' + base + '/8/music/scans', { ...scan, target_id: 8, tracks: [{ id: 2, title: '曲目乙', artist: '歌手乙' }] })
   const { router, client } = mount('/music?target_id=7')
   fireEvent.click(await button('生成预览'))
-  await waitFor(() => expect(calls('POST ' + preview)).toHaveLength(1))
+  await waitFor(() => expect(calls('POST ' + jobs)).toHaveLength(1))
   await act(async () => { await router.navigate('/music?target_id=8') })
   await screen.findByText('曲目乙 · 歌手乙')
-  finish(plan)
+  finish(job)
   await waitFor(() => expect(client.isMutating()).toBe(0))
   expect(screen.getByText('曲目乙 · 歌手乙')).toBeVisible()
   expect(screen.queryByText(/曲目甲|确认执行|MusicBrainz/)).toBeNull()
@@ -185,7 +200,7 @@ it('retains guarded path preview and confirmation on the legacy route', async ()
 })
 
 it('rejects a preview for another target and prevents confirmation', async () => {
-  mock('POST ' + preview, { ...plan, target_id: 8 })
+  mock('GET ' + jobs + '/p/result', { ...plan, target_id: 8 })
   mount('/music?target_id=7')
   fireEvent.click(await button('生成预览'))
   await screen.findByText('预览目标不匹配')
@@ -318,7 +333,7 @@ it('invalidates a legacy preview on root changes and honors read-only plans', as
 
 it('keeps tags-only targets locked and clears confirmation after changing backup policy', async () => {
   mock('GET ' + base + '/7', { ...target, rename_enabled: false })
-  mock('POST ' + preview, { ...plan, mode: 'tags' })
+  mock('GET ' + jobs + '/p/result', { ...plan, mode: 'tags' })
   mount('/music?target_id=7')
   fireEvent.click(await button('生成预览'))
   await button('确认执行')
@@ -339,4 +354,65 @@ it('discards a loaded plan when the target changes', async () => {
   await button('扫描音乐')
   expect(screen.queryByText('确认执行')).toBeNull()
   expect(screen.queryByText('b.mp3')).toBeNull()
+})
+
+it('requires nonempty selection, binds a subset and revokes the plan on select all', async () => {
+  mock('GET ' + scans, { ...scan, tracks: [...scan.tracks, { id: 2, title: '曲目乙', artist: '歌手乙' }] })
+  mount('/music?target_id=7')
+  fireEvent.click(await button('取消全选'))
+  expect(await button('生成预览')).toBeDisabled()
+  fireEvent.click(screen.getByRole('checkbox', { name: '曲目甲 · 歌手甲' }))
+  fireEvent.click(await button('生成预览'))
+  await button('确认执行')
+  expect(calls('POST ' + jobs)[0].body).toMatchObject({ track_ids: [1] })
+  fireEvent.click(await button('全选'))
+  expect(screen.queryByText('确认执行')).toBeNull()
+  await waitFor(() => expect(calls('POST ' + jobs + '/p/cancel')).toHaveLength(1))
+})
+
+it('restores a running preview, cancels it and retries without duplicate submission', async () => {
+  mock('GET ' + jobs + '/p', { ...job, status: 'running', succeeded: 0 })
+  const first = mount('/music?target_id=7')
+  fireEvent.click(await button('生成预览'))
+  await button('取消任务')
+  expect(await button('生成预览')).toBeDisabled()
+  first.unmount()
+  mount('/music?target_id=7')
+  await button('取消任务')
+  expect(calls('POST ' + jobs)).toHaveLength(1)
+  mock('GET ' + jobs + '/p', { ...job, status: 'cancelled', succeeded: 0 })
+  fireEvent.click(await button('取消任务'))
+  await button('重试')
+  mock('POST ' + jobs, { ...job, id: 'retry' })
+  mock('GET ' + jobs + '/retry', { ...job, id: 'retry' })
+  mock('GET ' + jobs + '/retry/result', plan)
+  fireEvent.click(await button('重试'))
+  await button('确认执行')
+  expect(calls('POST ' + jobs)).toHaveLength(2)
+})
+
+it('keeps the local plan usable during optional matching and ignores late results on mode change', async () => {
+  mock('GET ' + jobs + '/p/result', { ...plan, items: [{ ...plan.items[0], candidates: [] }] })
+  mount('/music?target_id=7')
+  fireEvent.click(await button('生成预览'))
+  await button('确认执行')
+  const match = { ...job, online: true, id: 'match' }
+  mock('POST ' + jobs, match)
+  mock('GET ' + jobs + '/match', match)
+  const finish = pending('GET ' + jobs + '/match/result')
+  fireEvent.click(await button('在线匹配候选'))
+  await waitFor(() => expect(calls('GET ' + jobs + '/match/result')).toHaveLength(1))
+  expect(calls('POST ' + jobs)[1].body).toMatchObject({ plan_id: plan.id, track_ids: [1] })
+  expect(await button('确认执行')).toBeEnabled()
+  await selectOption('执行模式', '只改标签')
+  await act(async () => finish(plan))
+  expect(screen.queryByText(/确认执行|MusicBrainz.*候选/)).toBeNull()
+})
+
+it('rejects a result for an unselected track even when the job and plan IDs match', async () => {
+  mock('GET ' + jobs + '/p/result', { ...plan, items: [{ ...plan.items[0], track_id: 999 }] })
+  mount('/music?target_id=7')
+  fireEvent.click(await button('生成预览'))
+  await screen.findByText('预览目标不匹配')
+  expect(screen.queryByText('确认执行')).toBeNull()
 })
