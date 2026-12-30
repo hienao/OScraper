@@ -57,6 +57,9 @@ type musicPreviewRequest struct {
 	ProviderURLs map[string]string `json:"provider_urls"`
 }
 type musicPlanItem struct {
+	Before     *music.Tags       `json:"before,omitempty"`
+	Selected   string            `json:"selected,omitempty"`
+	Match      string            `json:"match,omitempty"`
 	TrackID    uint              `json:"track_id,omitempty"`
 	Source     string            `json:"source"`
 	Tags       music.Tags        `json:"tags"`
@@ -465,9 +468,6 @@ func (h *MusicHandler) Execute(c *gin.Context) {
 		}
 	}
 	response.Success(c, gin.H{"plan_id": p.ID, "executed": true, "note": "Tags were written and verified where supported; backups and renames completed safely"})
-}
-func (h *MusicHandler) Providers(c *gin.Context) {
-	response.Success(c, gin.H{"providers": []gin.H{{"name": "musicbrainz", "enabled": true, "secret": false}, {"name": "cover-art-archive", "enabled": true, "secret": false}, {"name": "netease", "enabled": false, "configurable_url": true}, {"name": "qqmusic", "enabled": false, "configurable_url": true}}})
 }
 func (h *MusicHandler) Artwork(c *gin.Context) {
 	u := c.Query("url")

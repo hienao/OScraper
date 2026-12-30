@@ -4,12 +4,15 @@ import (
 	"bufio"
 	"encoding/binary"
 	"errors"
-	id3 "github.com/bogem/id3v2"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
+
+	id3 "github.com/bogem/id3v2"
+	"github.com/go-flac/flacvorbis"
+	flac "github.com/go-flac/go-flac"
 )
 
 type Tags struct {
@@ -58,11 +61,52 @@ func Parse(path string) (Tags, error) {
 	if strings.EqualFold(filepath.Ext(path), ".m4a") || strings.EqualFold(filepath.Ext(path), ".mp4") {
 		parseMP4Tags(&t, path)
 	}
+	if t.Codec == "FLAC" {
+		if meta, e := flac.ParseMetadata(f); e == nil {
+			for _, block := range meta.Meta {
+				if block.Type != flac.VorbisComment {
+					continue
+				}
+				vc, e := flacvorbis.ParseFromMetaDataBlock(*block)
+				if e != nil {
+					continue
+				}
+				for _, comment := range vc.Comments {
+					key, value, _ := strings.Cut(comment, "=")
+					switch strings.ToUpper(key) {
+					case "TITLE":
+						t.Title = value
+					case "ARTIST":
+						t.Artist = value
+					case "ALBUM":
+						t.Album = value
+					case "ALBUMARTIST":
+						t.AlbumArtist = value
+					case "GENRE":
+						t.Genre = value
+					case "DATE":
+						t.Year, _ = strconv.Atoi(value[:min(4, len(value))])
+					case "TRACKNUMBER":
+						t.TrackNumber, _ = strconv.Atoi(strings.Split(value, "/")[0])
+					case "DISCNUMBER":
+						t.DiscNumber, _ = strconv.Atoi(strings.Split(value, "/")[0])
+					}
+				}
+			}
+		}
+	}
 	if strings.EqualFold(filepath.Ext(path), ".mp3") {
 		if tag, e := id3.Open(path, id3.Options{Parse: true}); e == nil {
-			t.Title = tag.Title()
-			t.Artist = tag.Artist()
-			t.Album = tag.Album()
+			defer tag.Close()
+			if tag.Title() != "" {
+				t.Title = tag.Title()
+			}
+			if tag.Artist() != "" {
+				t.Artist = tag.Artist()
+			}
+			if tag.Album() != "" {
+				t.Album = tag.Album()
+			}
 			t.Genre = tag.Genre()
 			t.Year, _ = strconv.Atoi(tag.Year())
 			if f := tag.GetTextFrame("TPE2"); f.Text != "" {
@@ -171,31 +215,39 @@ func parseMP4Tags(t *Tags, path string) {
 			}
 			a := x[o : o+n]
 			typ := string(a[4:8])
-			if typ == "ilst" {
+			switch typ {
+			case "moov", "udta", "ilst":
 				walk(a[8:])
-			} else if typ == "data" && len(a) > 16 {
-				v := string(a[16:])
-				_ = v
-			} else if typ == "©nam" || typ == "©ART" || typ == "aART" || typ == "©alb" || typ == "©gen" || typ == "©day" {
-				if len(a) > 16 {
-					v := string(a[16:])
+			case "meta":
+				if n >= 12 {
+					walk(a[12:])
+				}
+			case "\xa9nam", "\xa9ART", "aART", "\xa9alb", "\xa9gen", "\xa9day", "trkn", "disk":
+				if n >= 24 && atomType(a[8:]) == "data" {
+					v := string(a[24:])
 					switch typ {
-					case "©nam":
+					case "\xa9nam":
 						t.Title = v
-					case "©ART":
+					case "\xa9ART":
 						t.Artist = v
 					case "aART":
 						t.AlbumArtist = v
-					case "©alb":
+					case "\xa9alb":
 						t.Album = v
-					case "©gen":
+					case "\xa9gen":
 						t.Genre = v
-					case "©day":
-						t.Year, _ = strconv.Atoi(v)
+					case "\xa9day":
+						t.Year, _ = strconv.Atoi(v[:min(4, len(v))])
+					case "trkn":
+						if n >= 28 {
+							t.TrackNumber = int(binary.BigEndian.Uint16(a[26:]))
+						}
+					case "disk":
+						if n >= 28 {
+							t.DiscNumber = int(binary.BigEndian.Uint16(a[26:]))
+						}
 					}
 				}
-			} else {
-				walk(a[8:])
 			}
 			o += n
 		}

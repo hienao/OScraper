@@ -6,17 +6,24 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+
+	"github.com/google/uuid"
 )
 
 type Candidate struct {
+	Key                                                       string `json:"key,omitempty"`
 	Provider, ID, Title, Artist, Album, ArtworkURL, LyricsURL string
+	Year                                                      int
 	Confidence                                                float64
 	Explanation                                               string
 }
@@ -45,12 +52,14 @@ var searches = struct {
 	cache   map[searchKey]cachedSearch
 	pending map[searchKey]*searchFlight
 	next    map[string]time.Time
-	slots   chan struct{}
-}{cache: make(map[searchKey]cachedSearch), pending: make(map[searchKey]*searchFlight), next: make(map[string]time.Time), slots: make(chan struct{}, 4)}
+	gates   map[string]chan struct{}
+	health  map[string]Health
+}{gates: make(map[string]chan struct{}), cache: make(map[searchKey]cachedSearch), pending: make(map[searchKey]*searchFlight), next: make(map[string]time.Time), health: make(map[string]Health)}
 
 type HTTPProvider struct {
 	ProviderName, Endpoint, UserAgent string
 	Client                            *http.Client
+	Token                             string
 	Enabled                           bool
 }
 
@@ -96,6 +105,9 @@ func (p HTTPProvider) Search(ctx context.Context, t Tags) ([]Candidate, error) {
 func (p HTTPProvider) fetch(ctx context.Context, k searchKey, t Tags, f *searchFlight) {
 	defer f.cancel()
 	f.results, f.err = p.request(ctx, t)
+	if f.err == nil && p.Endpoint == neteaseEndpoint {
+		p.enrichNetEase(ctx, f.results)
+	}
 	searches.Lock()
 	defer searches.Unlock()
 	defer close(f.done)
@@ -124,22 +136,77 @@ func (p HTTPProvider) fetch(ctx context.Context, k searchKey, t Tags, f *searchF
 	searches.cache[k] = cachedSearch{f.results, now.Add(10 * time.Minute)}
 }
 
+type Health struct {
+	Failures int        `json:"failures,omitempty"`
+	Resume   *time.Time `json:"resume_at,omitempty"`
+	Reason   string     `json:"reason,omitempty"`
+}
+
+func (p HTTPProvider) key() string { return p.ProviderName + "|" + p.Endpoint }
+func (p HTTPProvider) Health() Health {
+	searches.Lock()
+	defer searches.Unlock()
+	h := searches.health[p.key()]
+	if h.Resume != nil && time.Now().After(*h.Resume) {
+		h.Resume = nil
+	}
+	return h
+}
+func maxTime(a, b time.Time) time.Time {
+	if a.After(b) {
+		return a
+	}
+	return b
+}
+func retryTime(value string) time.Time {
+	if seconds, err := strconv.ParseUint(value, 10, 32); err == nil {
+		return time.Now().Add(time.Duration(seconds) * time.Second)
+	}
+	until, _ := http.ParseTime(value)
+	return until
+}
+
+// Apply backoff across searches and probes. Never sleep through an outage
+// while a lower-priority provider could serve the same track.
 func (p HTTPProvider) request(ctx context.Context, t Tags) ([]Candidate, error) {
+	if p.Endpoint == "" {
+		return nil, errors.New("not configured")
+	}
+	interval := 300 * time.Millisecond
+	switch p.ProviderName {
+	case "netease", "qqmusic":
+		if p.Builtin() {
+			interval = time.Second
+		}
+	case "musicbrainz":
+		interval = time.Second
+	case "itunes":
+		interval = 3100 * time.Millisecond
+	}
+	key := p.key()
+	searches.Lock()
+	gate := searches.gates[key]
+	if gate == nil {
+		gate = make(chan struct{}, 1)
+		searches.gates[key] = gate
+	}
+	searches.Unlock()
 	select {
-	case searches.slots <- struct{}{}:
-		defer func() { <-searches.slots }()
+	case gate <- struct{}{}:
+		defer func() { <-gate }()
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
-	interval := 300 * time.Millisecond
-	if p.ProviderName == "musicbrainz" {
-		interval = time.Second
-	}
 	for {
 		searches.Lock()
-		wait := time.Until(searches.next[p.ProviderName])
+		h := searches.health[key]
+		if h.Resume != nil && time.Now().Before(*h.Resume) {
+			searches.Unlock()
+			return nil, fmt.Errorf("%s · retry %s", h.Reason, h.Resume.UTC().Format(time.RFC3339))
+		}
+		wait := time.Until(searches.next[key])
 		if wait <= 0 {
-			searches.next[p.ProviderName] = time.Now().Add(interval)
+			searches.next[key] = time.Now().Add(interval)
 			searches.Unlock()
 			break
 		}
@@ -150,17 +217,71 @@ func (p HTTPProvider) request(ctx context.Context, t Tags) ([]Candidate, error) 
 		case <-time.After(wait):
 		}
 	}
+	var until time.Time
+	cs, err := p.lookup(ctx, t, &until)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	searches.Lock()
+	defer searches.Unlock()
+	if err == nil {
+		delete(searches.health, key)
+		return cs, nil
+	}
+	h := searches.health[key]
+	h.Failures++
+	h.Reason = err.Error()
+	delay := time.Second << min(5, h.Failures-1)
+	if h.Failures >= 3 {
+		delay = time.Minute
+	}
+	// Back off ordinary transport failures too. A new request during a
+	// short transport backoff can queue, while explicit throttles fail fast.
+	next := time.Now().Add(delay + time.Duration(rand.IntN(250))*time.Millisecond)
+	searches.next[key] = maxTime(searches.next[key], next)
+	if h.Failures >= 3 || !until.IsZero() || strings.HasPrefix(h.Reason, "HTTP 429") || strings.HasPrefix(h.Reason, "HTTP 503") {
+		if until.After(next) {
+			next = until
+		}
+		if h.Resume != nil && h.Resume.After(next) {
+			next = *h.Resume
+		}
+		h.Resume = &next
+		err = fmt.Errorf("%s · retry %s", h.Reason, next.UTC().Format(time.RFC3339))
+	}
+	searches.health[key] = h
+	return nil, err
+}
+func (p HTTPProvider) lookup(ctx context.Context, t Tags, until *time.Time) ([]Candidate, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	if p.Endpoint == "" {
-		return nil, fmt.Errorf("%s endpoint is not configured", p.ProviderName)
+	client := http.Client{}
+	if p.Client != nil {
+		client = *p.Client
 	}
-	c := p.Client
-	if c == nil {
-		c = &http.Client{Timeout: 5 * time.Second}
+	if p.Builtin() {
+		client.Jar = nil
 	}
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	q := url.Values{"artist": {t.Artist}, "album": {t.Album}, "title": {t.Title}}
-	if p.Endpoint == recordingEndpoint {
+	switch p.Endpoint {
+	case neteaseEndpoint, qqEndpoint:
+		term := strings.TrimSpace(t.Title + " " + t.Artist + " " + t.Album)
+		if term == "" {
+			return nil, errors.New("missing search metadata")
+		}
+		if p.Endpoint == neteaseEndpoint {
+			q = url.Values{"s": {term}, "type": {"1"}, "offset": {"0"}, "limit": {"5"}}
+		} else {
+			q = url.Values{"w": {term}, "format": {"json"}, "p": {"1"}, "n": {"5"}}
+		}
+	case detailEndpoint:
+		q = url.Values{"ids": {t.Title}}
+	}
+	if p.ProviderName == "itunes" {
+		q = url.Values{"term": {strings.TrimSpace(t.Title + " " + t.Artist + " " + t.Album)}, "media": {"music"}, "entity": {"song"}, "country": {"CN"}, "limit": {"5"}}
+	}
+	if p.ProviderName == "musicbrainz" {
 		terms := []string{}
 		for _, field := range []struct{ name, value string }{{"recording", t.Title}, {"artist", t.Artist}, {"release", t.Album}} {
 			if field.value != "" {
@@ -174,31 +295,59 @@ func (p HTTPProvider) request(ctx context.Context, t Tags) ([]Candidate, error) 
 	}
 	req, e := http.NewRequestWithContext(ctx, http.MethodGet, p.Endpoint+"?"+q.Encode(), nil)
 	if e != nil {
-		return nil, e
+		return nil, errors.New("invalid endpoint")
 	}
 	req.Header.Set("User-Agent", p.UserAgent)
 	if p.UserAgent == "" {
-		req.Header.Set("User-Agent", "OScraper/0.1 music-metadata")
+		req.Header.Set("User-Agent", "OScraper/1.0 ( https://github.com/hienao/OScraper )")
 	}
-	r, e := c.Do(req)
+	if p.Token != "" && !p.Builtin() && !builtinHost(req.URL.Hostname()) {
+		req.Header.Set("Authorization", "Bearer "+p.Token)
+	}
+	r, e := client.Do(req)
 	if e != nil {
-		return nil, e
+		return nil, errors.New("connection failed")
 	}
 	defer r.Body.Close()
-	if r.StatusCode == http.StatusTooManyRequests || r.StatusCode == http.StatusServiceUnavailable {
-		value := r.Header.Get("Retry-After")
-		until, _ := http.ParseTime(value)
-		if seconds, err := strconv.ParseUint(value, 10, 32); err == nil {
-			until = time.Now().Add(time.Duration(seconds) * time.Second)
+	if r.StatusCode != 200 {
+		*until = retryTime(r.Header.Get("Retry-After"))
+		reason := fmt.Sprintf("HTTP %d", r.StatusCode)
+		switch who := strings.ToLower(r.Header.Get("X-RateLimit-Who")); who {
+		case "global", "global/search-shed", "search-shed", "ip", "user-agent", "application", "client":
+			reason += " " + who
 		}
-		searches.Lock()
-		if until.After(searches.next[p.ProviderName]) {
-			searches.next[p.ProviderName] = until
-		}
-		searches.Unlock()
+		return nil, errors.New(reason)
 	}
-	if r.StatusCode/100 != 2 {
-		return nil, fmt.Errorf("%s returned HTTP %d", p.ProviderName, r.StatusCode)
+	data, e := io.ReadAll(io.LimitReader(r.Body, (1<<20)+1))
+	if e != nil || len(data) > 1<<20 {
+		return nil, errors.New("invalid response")
+	}
+	switch p.Endpoint {
+	case neteaseEndpoint, detailEndpoint:
+		return decodeNetEase(data, p.Endpoint == detailEndpoint)
+	case qqEndpoint:
+		return decodeQQ(data)
+	}
+	if p.ProviderName == "itunes" {
+		var v struct {
+			Results []struct {
+				TrackID                                                           int64
+				TrackName, ArtistName, CollectionName, ReleaseDate, ArtworkUrl100 string
+			}
+		}
+		if json.Unmarshal(data, &v) != nil || v.Results == nil {
+			return nil, errors.New("invalid iTunes response")
+		}
+		var out []Candidate
+		for _, a := range v.Results {
+			if a.TrackID > 0 && a.TrackName != "" {
+				out = append(out, Candidate{ID: strconv.FormatInt(a.TrackID, 10), Title: a.TrackName, Artist: a.ArtistName, Album: a.CollectionName, Year: dateYear(a.ReleaseDate), ArtworkURL: a.ArtworkUrl100})
+			}
+		}
+		if len(out) == 0 && len(v.Results) > 0 {
+			return nil, errors.New("invalid iTunes tracks")
+		}
+		return out[:min(5, len(out))], nil
 	}
 	var v struct {
 		Results    []Candidate `json:"results"`
@@ -208,27 +357,27 @@ func (p HTTPProvider) request(ctx context.Context, t Tags) ([]Candidate, error) 
 				Name string
 				Join string `json:"joinphrase"`
 			} `json:"artist-credit"`
-			Releases []struct{ ID, Title string }
+			FirstRelease string `json:"first-release-date"`
+			Releases     []struct{ ID, Title, Date string }
 		}
 	}
-	data, e := io.ReadAll(io.LimitReader(r.Body, 1<<20))
-	if e != nil {
-		return nil, e
-	}
-	if e = json.Unmarshal(data, &v); e != nil {
-		return nil, e
+	if json.Unmarshal(data, &v) != nil || (p.ProviderName == "musicbrainz" && v.Recordings == nil) || ((p.ProviderName == "netease" || p.ProviderName == "qqmusic") && v.Results == nil) {
+		return nil, errors.New("invalid metadata response")
 	}
 	if v.Results == nil && v.Recordings == nil {
 		return nil, errors.New("invalid candidate response")
 	}
 	for _, rec := range v.Recordings {
-		cand := Candidate{ID: rec.ID, Title: rec.Title}
+		cand := Candidate{ID: rec.ID, Title: rec.Title, Year: dateYear(rec.FirstRelease)}
 		for _, a := range rec.Artists {
 			cand.Artist += a.Name + a.Join
 		}
 		if len(rec.Releases) > 0 {
 			rel := rec.Releases[0]
 			cand.Album = rel.Title
+			if year := dateYear(rel.Date); year != 0 {
+				cand.Year = year
+			}
 			if rel.ID != "" {
 				cand.ArtworkURL = "https://coverartarchive.org/release/" + url.PathEscape(rel.ID) + "/front"
 			}
@@ -238,11 +387,14 @@ func (p HTTPProvider) request(ctx context.Context, t Tags) ([]Candidate, error) 
 	return slices.Clone(v.Results[:min(20, len(v.Results))]), nil
 }
 
+type PartialError struct{ error }
+
 type Matcher struct{ Providers []Provider }
 
 func (m Matcher) Match(ctx context.Context, t Tags) ([]Candidate, error) {
 	var out []Candidate
 	var problems []error
+	empty := false
 	for _, p := range m.Providers {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -252,34 +404,83 @@ func (m Matcher) Match(ctx context.Context, t Tags) ([]Candidate, error) {
 			problems = append(problems, fmt.Errorf("%s: %w", p.Name(), e))
 			continue
 		}
-		for i := range cs {
-			cs[i].Provider = p.Name()
-			cs[i].Confidence = score(t, cs[i])
-			if cs[i].Explanation == "" {
-				cs[i].Explanation = "normalized metadata comparison"
+		seen := map[string]bool{}
+		for _, raw := range cs {
+			c := Candidate{Provider: p.Name(), ID: clean(raw.ID), Title: clean(raw.Title), Artist: clean(raw.Artist), Album: clean(raw.Album), Key: uuid.NewString()}
+			if c.Title == "" || seen[c.ID] {
+				continue
 			}
-			out = append(out, cs[i])
+			if c.ID != "" {
+				seen[c.ID] = true
+			}
+			c.Year = validYear(raw.Year)
+			c.ArtworkURL = safeCover(p.Name(), raw.ArtworkURL)
+			var fields []string
+			for _, f := range []struct {
+				name, a, b string
+				weight     float64
+			}{{"title", t.Title, c.Title, .5}, {"artist", t.Artist, c.Artist, .3}, {"album", t.Album, c.Album, .2}} {
+				if f.b != "" && strings.EqualFold(strings.TrimSpace(f.a), f.b) {
+					fields = append(fields, f.name)
+					c.Confidence += f.weight
+				}
+			}
+			c.Explanation = strings.Join(fields, ",")
+			if c.Explanation == "" {
+				c.Explanation = "search"
+			}
+			out = append(out, c)
 		}
+		if len(out) > 0 {
+			break
+		}
+		if len(cs) == 0 {
+			empty = true
+		} else {
+			problems = append(problems, fmt.Errorf("%s: invalid tracks", p.Name()))
+		}
+	}
+	if empty && len(problems) > 0 && len(out) == 0 {
+		return out, PartialError{errors.Join(problems...)}
 	}
 	return out, errors.Join(problems...)
 }
-func score(t Tags, c Candidate) float64 {
-	v := 0.
-	if strings.EqualFold(strings.TrimSpace(t.Title), strings.TrimSpace(c.Title)) {
-		v += .5
+func clean(s string) string {
+	if len(s) > 500 || strings.IndexFunc(s, unicode.IsControl) >= 0 {
+		return ""
 	}
-	if strings.EqualFold(strings.TrimSpace(t.Artist), strings.TrimSpace(c.Artist)) {
-		v += .3
-	}
-	if strings.EqualFold(strings.TrimSpace(t.Album), strings.TrimSpace(c.Album)) {
-		v += .2
-	}
-	return v
+	return strings.TrimSpace(s)
 }
 
 const recordingEndpoint = "https://musicbrainz.org/ws/2/recording"
 
-// Cover Art Archive is keyed by release ID, not free-text metadata.
 func DefaultProviders() []Provider {
-	return []Provider{HTTPProvider{ProviderName: "musicbrainz", Endpoint: recordingEndpoint, Enabled: true}, HTTPProvider{ProviderName: "netease", Enabled: false}, HTTPProvider{ProviderName: "qqmusic", Enabled: false}}
+	var out []Provider
+	for _, name := range []string{"netease", "qqmusic"} {
+		prefix := "MUSIC_" + strings.ToUpper(name)
+		p := HTTPProvider{ProviderName: name, Enabled: true, Endpoint: neteaseEndpoint}
+		if name == "qqmusic" {
+			p.Endpoint = qqEndpoint
+		}
+		if raw := strings.TrimSpace(os.Getenv(prefix + "_URL")); raw != "" {
+			// Fail closed on invalid overrides. Do not silently send gateway searches elsewhere.
+			p.Endpoint = ""
+			u, err := url.Parse(raw)
+			if err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && u.RawQuery == "" && !u.ForceQuery && u.Fragment == "" && !builtinHost(u.Hostname()) {
+				p.Endpoint = u.String()
+				p.Token = os.Getenv(prefix + "_TOKEN")
+			}
+		}
+		out = append(out, p)
+	}
+	return append(out, HTTPProvider{ProviderName: "itunes", Endpoint: itunesEndpoint, Enabled: true}, HTTPProvider{ProviderName: "musicbrainz", Endpoint: recordingEndpoint, Enabled: true})
+}
+
+// Probe bypasses the result cache but observes shared throttling.
+func (p HTTPProvider) Probe(ctx context.Context) error {
+	cs, err := p.request(ctx, Tags{Title: "Fur Elise", Artist: "Beethoven"})
+	if err == nil && len(cs) > 0 && !slices.ContainsFunc(cs, func(c Candidate) bool { return clean(c.Title) != "" }) {
+		return errors.New("invalid tracks")
+	}
+	return err
 }

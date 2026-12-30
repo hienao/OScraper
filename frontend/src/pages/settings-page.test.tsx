@@ -84,3 +84,25 @@ it('preserves and saves a custom metadata language', async () => {
 
   await waitFor(() => expect(mocks.save.mock.calls[0]?.[0]).toEqual(expect.objectContaining({ language: 'it-IT' })))
 })
+
+it('tests a fixed music source and saves enabled sources in display order', async () => {
+  const providers = [{ name: 'qqmusic', configured: false, enabled: false }, { name: 'musicbrainz', configured: true, builtin: true, enabled: false }]
+  const fetcher = vi.fn(async (path: string, options: RequestInit) => Response.json({ code: 0,
+    data: path.endsWith('/test') ? { ok: true } : { providers: options.method === 'PUT' ? [...providers].reverse() : providers },
+  }))
+  vi.stubGlobal('fetch', fetcher)
+  try {
+    renderSettings()
+    expect(await screen.findByRole('button', { name: 'Test QQ Music' })).toBeDisabled()
+    expect(screen.getByText('Built-in · anonymous')).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'Test MusicBrainz' }))
+    await screen.findByText('Connected')
+    expect(fetcher).toHaveBeenCalledWith('/api/music/providers/musicbrainz/test', expect.objectContaining({ method: 'POST', body: undefined }))
+    fireEvent.click(screen.getByRole('checkbox', { name: 'MusicBrainz' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Move up MusicBrainz' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save music sources' }))
+    await waitFor(() => expect(fetcher).toHaveBeenCalledWith('/api/music/providers', expect.objectContaining({
+      method: 'PUT', body: JSON.stringify({ providers: [{ name: 'musicbrainz', enabled: true }, { name: 'qqmusic', enabled: false }] }),
+    })))
+  } finally { vi.unstubAllGlobals() }
+})

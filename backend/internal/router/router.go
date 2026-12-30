@@ -144,6 +144,9 @@ func New(cfg *config.Config, db *gorm.DB, logManager *logging.Manager, dependenc
 			music.POST("/preview-jobs/:job/cancel", musicHandler.CancelMusicJob)
 			music.POST("/execute", musicHandler.Execute)
 			music.GET("/providers", musicHandler.Providers)
+			music.PUT("/providers", musicHandler.SaveProviders)
+			music.POST("/providers/:name/test", musicHandler.TestProvider)
+			music.POST("/preview-jobs/:job/select", musicHandler.SelectMusic)
 			music.GET("/artwork", musicHandler.Artwork)
 		}
 		settings := api.Group("/settings", middleware.JWTAuth(cfg, db), middleware.AdminSetupComplete(), middleware.AdminOnly())

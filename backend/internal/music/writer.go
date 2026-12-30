@@ -45,6 +45,12 @@ func (Writer) Verify(path string, e Tags) error {
 	if e.Artist != "" && got.Artist != e.Artist {
 		return fmt.Errorf("artist verification failed")
 	}
+	if e.Year != 0 && got.Year != e.Year {
+		return errors.New("year verification failed")
+	}
+	if e.Album != "" && got.Album != e.Album {
+		return errors.New("album verification failed")
+	}
 	return nil
 }
 func writeMP3(path string, t Tags, art []byte) error {
@@ -57,14 +63,16 @@ func writeMP3(path string, t Tags, art []byte) error {
 	tag.SetTitle(t.Title)
 	tag.SetArtist(t.Artist)
 	tag.SetAlbum(t.Album)
-	tag.SetGenre(t.Genre)
+	if t.Genre != "" {
+		tag.SetGenre(t.Genre)
+	}
 	if t.Year > 0 {
 		tag.SetYear(fmt.Sprint(t.Year))
 	}
 	if t.AlbumArtist != "" {
 		tag.AddTextFrame("TPE2", id3.EncodingUTF8, t.AlbumArtist)
 	}
-	if t.TrackNumber > 0 {
+	if t.TrackNumber > 0 && tag.GetTextFrame("TRCK").Text == "" {
 		tag.AddTextFrame("TRCK", id3.EncodingUTF8, fmt.Sprint(t.TrackNumber))
 	}
 	if t.DiscNumber > 0 {
@@ -74,19 +82,19 @@ func writeMP3(path string, t Tags, art []byte) error {
 		tag.AddAttachedPicture(id3.PictureFrame{PictureType: id3.PTFrontCover, MimeType: "image/jpeg", Description: "cover", Encoding: id3.EncodingUTF8, Picture: art})
 	}
 	if !fresh {
+		defer tag.Close()
 		return tag.Save()
 	}
 	old, readErr := os.ReadFile(path)
 	if readErr != nil {
 		return readErr
 	}
-	var b strings.Builder
-	_ = b
-	tmp := path + ".tag.tmp"
-	f, e := os.Create(tmp)
+	f, e := os.CreateTemp(filepath.Dir(path), ".tag-*")
 	if e != nil {
 		return e
 	}
+	tmp := f.Name()
+	defer os.Remove(tmp)
 	defer f.Close()
 	if _, e = tag.WriteTo(f); e != nil {
 		_ = os.Remove(tmp)
@@ -110,9 +118,11 @@ func writeFLAC(path string, t Tags, art []byte) error {
 	vc := flacvorbis.New()
 	for _, m := range f.Meta {
 		if m.Type == flac.VorbisComment {
-			if old, e := flacvorbis.ParseFromMetaDataBlock(*m); e == nil {
-				vc = old
+			old, e := flacvorbis.ParseFromMetaDataBlock(*m)
+			if e != nil {
+				return e
 			}
+			vc = old
 		}
 	}
 	if vc.Vendor == "" {
@@ -120,6 +130,17 @@ func writeFLAC(path string, t Tags, art []byte) error {
 	}
 	add := func(k, v string) {
 		if v != "" {
+			if values, _ := vc.Get(k); len(values) > 0 && (values[len(values)-1] == v || (k == "DATE" && dateYear(values[len(values)-1]) == t.Year) || k == "TRACKNUMBER" || k == "DISCNUMBER") {
+				return
+			}
+			keep := vc.Comments[:0]
+			for _, line := range vc.Comments {
+				key, _, _ := strings.Cut(line, "=")
+				if !strings.EqualFold(key, k) {
+					keep = append(keep, line)
+				}
+			}
+			vc.Comments = keep
 			_ = vc.Add(k, v)
 		}
 	}
@@ -162,7 +183,15 @@ func writeFLAC(path string, t Tags, art []byte) error {
 		pb.Write(art)
 		f.Meta = append(f.Meta, &flac.MetaDataBlock{Type: flac.Picture, Data: pb.Bytes()})
 	}
-	tmp := path + ".oscraper.tmp"
+	file, err := os.CreateTemp(filepath.Dir(path), ".oscraper-*")
+	if err != nil {
+		return err
+	}
+	tmp := file.Name()
+	defer os.Remove(tmp)
+	if err = file.Close(); err != nil {
+		return err
+	}
 	if err = f.Save(tmp); err != nil {
 		return err
 	}
@@ -185,7 +214,15 @@ func writeM4A(path string, t Tags, art []byte) error {
 	if !changed {
 		return fmt.Errorf("m4a ilst atom not found or malformed")
 	}
-	tmp := path + ".oscraper.tmp"
+	file, err := os.CreateTemp(filepath.Dir(path), ".oscraper-*")
+	if err != nil {
+		return err
+	}
+	tmp := file.Name()
+	defer os.Remove(tmp)
+	if err = file.Close(); err != nil {
+		return err
+	}
 	if err = os.WriteFile(tmp, out, 0600); err != nil {
 		return err
 	}
@@ -225,70 +262,88 @@ func dataAtom(s string) []byte {
 	return makeAtom("data", append([]byte{0, 0, 0, 1, 0, 0, 0, 0}, []byte(s)...))
 }
 func rewriteMP4Atoms(b []byte, t Tags, art []byte) ([]byte, bool) {
-	var walk func([]byte) ([]byte, bool)
-	walk = func(in []byte) ([]byte, bool) {
-		var out []byte
-		changed := false
-		for off := 0; off+8 <= len(in); {
-			n := atomSize(in[off:])
-			if n < 8 || off+n > len(in) {
-				return in, false
-			}
-			a := in[off : off+n]
-			typ := atomType(a)
-			payload := a[8:]
-			if typ == "ilst" {
-				p := payload
-				keep := []byte{}
-				for x := 0; x+8 <= len(p); {
-					cn := atomSize(p[x:])
-					if cn < 8 || x+cn > len(p) {
-						break
-					}
-					ct := atomType(p[x:])
-					if !isKnownMP4(ct) {
-						keep = append(keep, p[x:x+cn]...)
-					}
-					x += cn
-				}
-				for _, kv := range []struct{ k, v string }{{"©nam", t.Title}, {"©ART", t.Artist}, {"aART", t.AlbumArtist}, {"©alb", t.Album}, {"©day", fmt.Sprint(t.Year)}, {"©gen", t.Genre}} {
-					if kv.v != "" {
-						keep = append(keep, makeAtom(kv.k, dataAtom(kv.v))...)
-					}
-				}
-				if t.TrackNumber > 0 {
-					d := []byte{0, 0, 0, 0, 0, 0, 0, 0, byte(t.TrackNumber >> 8), byte(t.TrackNumber), byte(t.DiscNumber >> 8), byte(t.DiscNumber)}
-					keep = append(keep, makeAtom("trkn", makeAtom("data", append([]byte{0, 0, 0, 0, 0, 0, 0, 0}, d...)))...)
-				}
-				if len(art) > 0 {
-					keep = append(keep, makeAtom("covr", makeAtom("data", append([]byte{0, 0, 0, 0, 0, 0, 0, 0}, art...)))...)
-				}
-				a = makeAtom(typ, keep)
-				changed = true
-			} else if isContainerMP4(typ) {
-				if np, ok := walk(payload); ok {
-					a = makeAtom(typ, np)
-					changed = true
-				}
-			}
-			out = append(out, a...)
-			off += n
+	// Leave chunk offsets intact when a fast-start file has moov before mdat.
+	var out, moov []byte
+	for len(b) > 0 {
+		n := atomSize(b)
+		if n < 8 || n > len(b) || binary.BigEndian.Uint32(b) == 0 {
+			return nil, false
 		}
-		return out, changed
+		a := b[:n]
+		b = b[n:]
+		if atomType(a) == "moov" {
+			if moov != nil {
+				return nil, false
+			}
+			body, ok := rewriteMetadata(a[8:], t, art, "moov")
+			if !ok {
+				return nil, false
+			}
+			moov = makeAtom("moov", body)
+			if len(b) > 0 {
+				out = append(out, makeAtom("free", make([]byte, n-8))...)
+			}
+		} else {
+			out = append(out, a...)
+		}
 	}
-	return walk(b)
+	return append(out, moov...), moov != nil
 }
-func isContainerMP4(t string) bool {
-	switch t {
-	case "moov", "udta", "meta", "ilst", "trak", "mdia", "minf", "stbl":
-		return true
+func rewriteMetadata(b []byte, t Tags, art []byte, parent string) ([]byte, bool) {
+	var out []byte
+	changed := false
+	fields := []struct{ k, v string }{{"\xa9nam", t.Title}, {"\xa9ART", t.Artist}, {"\xa9alb", t.Album}, {"\xa9day", ""}}
+	if t.Year > 0 {
+		fields[3].v = fmt.Sprint(t.Year)
 	}
-	return false
-}
-func isKnownMP4(t string) bool {
-	switch t {
-	case "©nam", "©ART", "aART", "©alb", "©day", "©gen", "©cmt", "trkn", "covr":
-		return true
+	for len(b) > 0 {
+		n := atomSize(b)
+		if n < 8 || n > len(b) {
+			return nil, false
+		}
+		a := b[:n]
+		b = b[n:]
+		typ := atomType(a)
+		if parent == "ilst" {
+			for i, f := range fields {
+				if f.k == typ && f.v != "" {
+					if typ == "\xa9day" && n >= 28 && dateYear(string(a[24:])) == t.Year {
+						fields[i].v = ""
+						continue
+					}
+					a = nil
+				}
+			}
+			if typ == "covr" && len(art) > 0 {
+				a = nil
+			}
+		} else if (parent == "moov" && typ == "udta") || (parent == "udta" && typ == "meta") || (parent == "meta" && typ == "ilst") {
+			start := 8
+			if typ == "meta" {
+				start = 12
+			}
+			if n < start {
+				return nil, false
+			}
+			body, ok := rewriteMetadata(a[start:], t, art, typ)
+			if !ok {
+				return nil, false
+			}
+			a = makeAtom(typ, append(bytes.Clone(a[8:start]), body...))
+			changed = true
+		}
+		out = append(out, a...)
 	}
-	return false
+	if parent == "ilst" {
+		for _, f := range fields {
+			if f.v != "" {
+				out = append(out, makeAtom(f.k, dataAtom(f.v))...)
+			}
+		}
+		if len(art) > 0 {
+			out = append(out, makeAtom("covr", makeAtom("data", append([]byte{0, 0, 0, 13, 0, 0, 0, 0}, art...)))...)
+		}
+		changed = true
+	}
+	return out, changed
 }

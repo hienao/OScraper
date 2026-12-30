@@ -33,6 +33,7 @@ func (e musicEntry) valid(g *music.AccessGuard) bool {
 }
 
 type musicJobRequest struct {
+	RetryJob string   `json:"retry_job,omitempty"`
 	TargetID uint     `json:"target_id"`
 	ScanID   string   `json:"scan_id"`
 	TrackIDs []uint   `json:"track_ids"`
@@ -51,10 +52,13 @@ type musicProgress struct {
 	Total     int    `json:"total"`
 	Succeeded int    `json:"succeeded"`
 	Failed    int    `json:"failed"`
+	Skipped   int    `json:"skipped,omitempty"`
 	Reason    string `json:"reason,omitempty"`
 	Error     string `json:"error,omitempty"`
 }
 type musicJob struct {
+	providers []music.Provider
+	prior     []musicPlanItem
 	musicProgress
 	req     musicJobRequest
 	cancel  context.CancelFunc
@@ -92,6 +96,14 @@ func (h *MusicHandler) StartMusicJob(c *gin.Context) {
 		response.Forbidden(c, "music.unavailable", "Music target or operation unavailable")
 		return
 	}
+	var providers []music.Provider
+	if r.PlanID != "" {
+		_, providers, err = h.sources()
+		if err != nil {
+			response.Internal(c, "music.settings", "Cannot load music settings")
+			return
+		}
+	}
 	slices.Sort(r.TrackIDs)
 	h.mu.Lock()
 	scan := h.scans[r.TargetID]
@@ -109,9 +121,10 @@ func (h *MusicHandler) StartMusicJob(c *gin.Context) {
 		}
 	}
 	online := r.PlanID != ""
+	var prior []musicPlanItem
 	if online {
 		p, ok := h.plans[r.PlanID]
-		if !ok || p.ScanID != scan.ID || p.TargetID != r.TargetID || p.Mode != r.Mode || p.Backup != r.Backup || len(p.Items) != len(r.TrackIDs) {
+		if !ok || time.Now().After(p.ExpiresAt) || p.ScanID != scan.ID || p.TargetID != r.TargetID || p.Mode != r.Mode || p.Backup != r.Backup || len(p.Items) != len(r.TrackIDs) {
 			h.mu.Unlock()
 			response.Conflict(c, "music.preview_expired", "Generate a new preview")
 			return
@@ -132,12 +145,21 @@ func (h *MusicHandler) StartMusicJob(c *gin.Context) {
 		if j.TargetID != r.TargetID || j.Online != online {
 			continue
 		}
-		if j.Status == "running" && j.req.Mode == r.Mode && j.req.Backup == r.Backup && slices.Equal(j.req.TrackIDs, r.TrackIDs) {
+		if j.Status == "running" && j.req.RetryJob == r.RetryJob && j.req.PlanID == r.PlanID && j.req.Mode == r.Mode && j.req.Backup == r.Backup && slices.Equal(j.req.TrackIDs, r.TrackIDs) {
 			progress := j.musicProgress
 			h.mu.Unlock()
 			response.Accepted(c, progress)
 			return
 		}
+	}
+	if r.RetryJob != "" {
+		old := h.jobs[r.RetryJob]
+		if !online || old == nil || !old.Online || old.Status != "succeeded" || old.PlanID != r.PlanID || old.Failed == 0 || time.Now().After(old.expires) {
+			h.mu.Unlock()
+			response.Conflict(c, "music.retry", "Failed matching task unavailable")
+			return
+		}
+		prior = old.result.Items
 	}
 	if !online {
 		h.invalidateMusic(r.TargetID)
@@ -149,7 +171,7 @@ func (h *MusicHandler) StartMusicJob(c *gin.Context) {
 		}
 	}
 	ctx, cancel := context.WithDeadline(context.Background(), expires)
-	j := &musicJob{req: r, cancel: cancel, expires: expires, musicProgress: musicProgress{
+	j := &musicJob{prior: prior, providers: providers, req: r, cancel: cancel, expires: expires, musicProgress: musicProgress{
 		ID: uuid.NewString(), TargetID: r.TargetID, ScanID: r.ScanID, Online: online,
 		PlanID: r.PlanID, Status: "running", Total: len(r.TrackIDs),
 	}}
@@ -190,7 +212,7 @@ func (h *MusicHandler) runMusic(ctx context.Context, j *musicJob, s musicScan) {
 		p.ID = uuid.NewString()
 	}
 	guard := music.NewAccessGuard([]string{s.root})
-	for _, id := range j.req.TrackIDs {
+	for index, id := range j.req.TrackIDs {
 		if ctx.Err() != nil {
 			return
 		}
@@ -207,9 +229,29 @@ func (h *MusicHandler) runMusic(ctx context.Context, j *musicJob, s musicScan) {
 		item.TrackID = id
 		var err error
 		if j.Online {
-			item.Candidates, err = music.Matcher{Providers: h.providers}.Match(ctx, e.tags)
-			if err != nil {
-				item.Warnings = append(item.Warnings, err.Error())
+			if j.prior != nil && j.prior[index].Match != "failed" && j.prior[index].Match != "incomplete" {
+				item = j.prior[index]
+			} else if len(j.providers) > 0 {
+				item.Candidates, err = music.Matcher{Providers: j.providers}.Match(ctx, e.tags)
+				if err != nil {
+					item.Warnings = append(item.Warnings, err.Error())
+				}
+				_, partial := err.(music.PartialError)
+				switch {
+				case err != nil && len(item.Candidates) > 0:
+					item.Match = "partial"
+					err = nil
+				case partial:
+					item.Match = "incomplete"
+				case err != nil:
+					item.Match = "failed"
+				case len(item.Candidates) > 0:
+					item.Match = "matched"
+				default:
+					item.Match = "empty"
+				}
+			} else {
+				item.Match = "unattempted"
 			}
 		}
 		p.Items = append(p.Items, item)
@@ -224,6 +266,8 @@ func (h *MusicHandler) runMusic(ctx context.Context, j *musicJob, s musicScan) {
 			if len(j.Error) > 256 {
 				j.Error = j.Error[:256] + "…"
 			}
+		} else if item.Match == "unattempted" {
+			j.Skipped++
 		} else {
 			j.Succeeded++
 		}
@@ -237,6 +281,7 @@ func (h *MusicHandler) runMusic(ctx context.Context, j *musicJob, s musicScan) {
 	if !j.Online {
 		h.plans[p.ID] = p
 	}
+	j.prior = nil
 	j.result = p
 	j.PlanID = p.ID
 	j.Status = "succeeded"
@@ -290,4 +335,118 @@ func (h *MusicHandler) CancelMusicJob(c *gin.Context) {
 	}
 	h.mu.Unlock()
 	response.Success(c, gin.H{"cancelled": true})
+}
+
+// SelectMusic creates a new single-use plan. Missing choices keep the last
+// selection, an explicit empty key restores the original scan tags.
+func (h *MusicHandler) SelectMusic(c *gin.Context) {
+	var r struct {
+		TargetID uint            `json:"target_id"`
+		ScanID   string          `json:"scan_id"`
+		PlanID   string          `json:"plan_id"`
+		Choices  map[uint]string `json:"choices"`
+	}
+	if !bindJSON(c, &r) {
+		return
+	}
+	t := h.localTarget(c, r.TargetID)
+	if t == nil {
+		return
+	}
+	h.mu.Lock()
+	j := h.jobs[c.Param("job")]
+	p, ok := h.plans[r.PlanID]
+	scan := h.scans[r.TargetID]
+	valid := func() bool {
+		now := time.Now()
+		return j != nil && h.jobs[j.ID] == j && j.Online && j.Status == "succeeded" &&
+			j.PlanID == r.PlanID && j.TargetID == r.TargetID && scan.ID == r.ScanID && p.ScanID == r.ScanID &&
+			p.TargetID == r.TargetID && t.RootPath == p.root && (p.Mode == "tags" || t.RenameEnabled) &&
+			now.Before(p.ExpiresAt) && now.Before(j.expires) && now.Before(scan.CreatedAt.Add(24*time.Hour))
+	}
+	if !ok || !valid() {
+		h.mu.Unlock()
+		response.Conflict(c, "music.preview_expired", "Generate a new preview")
+		return
+	}
+	results := j.result.Items
+	h.mu.Unlock()
+	if len(r.Choices) == 0 || len(results) != len(p.Items) {
+		response.BadRequest(c, "music.selection", "Invalid choices")
+		return
+	}
+	guard := music.NewAccessGuard([]string{p.root})
+	p.Items = slices.Clone(p.Items)
+	for i, match := range results {
+		id := match.TrackID
+		e := scan.entries[id]
+		if id != p.Items[i].TrackID || !e.valid(guard) {
+			response.Conflict(c, "music.rescan", "Rescan music")
+			return
+		}
+		key, changed := r.Choices[id]
+		if !changed {
+			continue
+		}
+		delete(r.Choices, id)
+		tags := e.tags
+		if key != "" {
+			index := slices.IndexFunc(match.Candidates, func(c music.Candidate) bool { return c.Key == key })
+			if index < 0 {
+				response.BadRequest(c, "music.selection", "Invalid candidate")
+				return
+			}
+			cand := match.Candidates[index]
+			tags.Title = cand.Title
+			if cand.Year > 0 {
+				tags.Year = cand.Year
+			}
+			if cand.Artist != "" {
+				tags.Artist = cand.Artist
+			}
+			if cand.Album != "" {
+				tags.Album = cand.Album
+			}
+		}
+		item := newMusicItem(e.path, tags)
+		item.TrackID = id
+		item.Selected = key
+		item.Before = &e.tags
+		if p.Mode == "tags" {
+			item.Target = e.path
+		}
+		if _, err := guard.Authorize(item.Target, false); err != nil {
+			response.Conflict(c, "music.invalid_plan", "Unsafe destination")
+			return
+		}
+		item.Match = match.Match
+		item.Candidates = match.Candidates
+		p.Items[i] = item
+	}
+	if len(r.Choices) > 0 {
+		response.BadRequest(c, "music.selection", "Unknown track")
+		return
+	}
+	h.mu.Lock()
+	if _, ok = h.plans[r.PlanID]; !ok || !valid() {
+		h.mu.Unlock()
+		response.Conflict(c, "music.preview_expired", "Generate a new preview")
+		return
+	}
+	delete(h.plans, r.PlanID)
+	p.ID = uuid.NewString()
+	h.plans[p.ID] = p
+	for _, job := range h.jobs {
+		if job.PlanID != r.PlanID {
+			continue
+		}
+		job.PlanID = p.ID
+		if job.Online {
+			job.result.ID = p.ID
+		} else {
+			job.result = p
+		}
+	}
+	h.mu.Unlock()
+	response.Success(c, p)
 }

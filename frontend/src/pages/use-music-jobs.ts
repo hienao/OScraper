@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { useMutation, useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import type { MusicScan } from '@/api/services'
 import { apiRequest } from '@/api/client'
@@ -11,7 +11,10 @@ export interface PlanItem {
   target: string
   warnings?: string[]
   tags?: { Title: string; Artist: string; Album: string; TrackNumber: number; Year: number; Genre: string }
-  candidates?: { Provider: string; Title: string; Artist: string; Album: string; Confidence: number }[]
+  match?: string
+  selected?: string
+  before?: PlanItem['tags']
+  candidates?: { key?: string; Year?: number; ArtworkURL?: string; Explanation?: string; Provider: string; Title: string; Artist: string; Album: string; Confidence: number }[]
 }
 export interface Plan {
   id: string
@@ -33,6 +36,7 @@ interface Progress {
   total: number
   succeeded: number
   failed: number
+  skipped?: number
   reason?: string
   error?: string
   status: 'running' | 'failed' | 'cancelled' | 'succeeded'
@@ -90,6 +94,7 @@ function useResult(session: Session | undefined, online: boolean, planId?: strin
 
 export function useMusicJobs(target: number, scan: MusicScan | null | undefined, rename: boolean) {
   const { t } = useTranslation()
+  const client = useQueryClient()
   const [saved, setSaved] = useState(restore)
   const session = saved && saved.target === target && saved.scan === scan?.id ? saved : undefined
   const [selection, setSelection] = useState<{ scan?: string; ids: number[] }>()
@@ -115,9 +120,9 @@ export function useMusicJobs(target: number, scan: MusicScan | null | undefined,
 
   const cancel = useMutation({ mutationFn: stop })
   const start = useMutation({
-    mutationFn: async (plan_id?: string) => {
+    mutationFn: async ({ plan_id, retry_job }: { plan_id?: string; retry_job?: string }) => {
       const ids = [...selected]
-      const body = { target_id: target, scan_id: scan!.id, track_ids: ids, mode, backup, plan_id }
+      const body = { target_id: target, scan_id: scan!.id, track_ids: ids, mode, backup, plan_id, retry_job }
       const job = await apiRequest<Progress>(url, { method: 'POST', body })
       if (!job.id || job.target_id !== target || job.scan_id !== scan!.id || job.online !== !!plan_id) throw new Error(t('music.mismatch'))
       if (!mounted.current) { await stop(job.id); return }
@@ -126,7 +131,29 @@ export function useMusicJobs(target: number, scan: MusicScan | null | undefined,
       setSaved(next)
     },
   })
+  const choose = useMutation({
+    mutationFn: async ({ track, key }: { track: number; key: string }) => {
+      const previous = local.data!.plan!
+      const plan = await apiRequest<Plan>(url + '/' + encodeURIComponent(active!.online!) + '/select', {
+        method: 'POST', body: { target_id: target, scan_id: active!.scan, plan_id: previous.id, choices: { [track]: key } },
+      })
+      const ids = new Set(active!.ids)
+      if (!plan.id || plan.id === previous.id || plan.target_id !== target || plan.scan_id !== active!.scan ||
+          plan.mode !== mode || plan.backup !== backup || plan.items?.length !== ids.size ||
+          !plan.items.every(item => item.track_id && ids.delete(item.track_id)) ||
+          !plan.items.some(item => item.track_id === track && (item.selected ?? '') === key)) throw new Error(t('music.mismatch'))
+      for (const result of [local, online]) {
+        const remote = result === online
+        const job = remote ? active!.online : active!.local
+        const data = result.data!
+        client.setQueryData(['music-preview', target, active!.scan, job, remote], {
+          progress: { ...data.progress, plan_id: plan.id }, plan: remote ? { ...data.plan, id: plan.id } : plan,
+        })
+      }
+    },
+  })
   function clear() {
+    choose.reset()
     if (session) {
       setSelection({ scan: session.scan, ids: [...selected] })
       cancel.mutate(session.local)
@@ -140,14 +167,15 @@ export function useMusicJobs(target: number, scan: MusicScan | null | undefined,
   return {
     selected, mode, backup, setMode, setBackup, clear, progress,
     select: (ids: number[]) => setSelection({ scan: scan?.id, ids }),
-    submit: (plan?: string) => start.mutate(plan),
+    submit: (plan?: string, retry = false) => { choose.reset(); start.mutate({ plan_id: plan, retry_job: retry ? active?.online : undefined }) },
+    choose: (track: number, key: string) => choose.mutate({ track, key }),
     cancel: () => {
       if (progress) cancel.mutate(progress.id, { onSuccess: () => void current.refetch() })
     },
-    pending: start.isPending || cancel.isPending,
+    pending: choose.isPending || start.isPending || cancel.isPending,
     running: !!active && !local.error && !current.error && (!progress || progress.status === 'running'),
-    error: start.error || cancel.error || local.error || online.error,
-    plan: (!start.isPending || start.variables) && !local.error && progress?.reason !== 'rescan' ? local.data?.plan : undefined,
+    error: choose.error || start.error || cancel.error || local.error || online.error,
+    plan: (!start.isPending || start.variables?.plan_id) && !choose.error && !local.error && progress?.reason !== 'rescan' ? local.data?.plan : undefined,
     matches: online.data?.plan?.items,
   }
 }
