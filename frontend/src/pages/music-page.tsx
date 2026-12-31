@@ -16,7 +16,8 @@ import { Message } from '@/components/common/message'
 import { useMusicScan } from './use-music-scan'
 
 import { Progress } from '@appica/ui-react/progress'
-import { useMusicJobs, type Mode, type Plan, type PlanItem } from './use-music-jobs'
+import { MusicMatches } from './music-matches'
+import { fields, useMusicJobs, type Mode, type Plan, type PlanItem } from './use-music-jobs'
 
 const muted = 'text-sm text-neutral-500 dark:text-neutral-400'
 const control = 'min-h-11 gap-2 sm:min-h-9'
@@ -85,8 +86,7 @@ function MusicProcessor({ id }: { id: number }) {
   const plan = id ? jobs.plan : current && current.path === path && current.scanId === scan?.id && current.result.mode === mode ? current.result : undefined
   const items = plan?.items ?? []
   const matches = new Map(jobs.matches?.map(item => [item.track_id, item]))
-  const blocked = plan?.read_only || items.some(item => !item.target || item.warnings?.some(w => w.includes('CUE'))) ||
-    (mode !== 'tags' && new Set(items.map(item => item.target)).size !== items.length)
+  const blocked = plan && isBlocked(plan)
   const busy = preview.isPending || execute.isPending || jobs.pending
   function reset() { preview.reset(); execute.reset(); jobs.clear(); setReviewLimit(50) }
   const feedback = useRef<HTMLDivElement>(null)
@@ -126,6 +126,7 @@ function MusicProcessor({ id }: { id: number }) {
     </Panel>
     {(error || execute.isSuccess) && <div ref={feedback} tabIndex={-1} className="scroll-mt-24">
       {error && <Message variant="error">{error.message} {execute.error && t('music.partial')}</Message>}
+      {jobs.canRefresh && <Button className={control} variant="outline" onClick={() => void jobs.refresh()}>{t('music.retry')}</Button>}
       {execute.isSuccess && <Message variant="success"><strong>{t('music.done')}</strong> · {t('music.result', { count: execute.data })} {id ? t('music.refresh') : ''}</Message>}
     </div>}
     {ready && !(id && execute.isSuccess) && <Panel title={t('music.settings')} icon={<Settings size={19} />} description={t(id ? 'music.scope' : 'music.legacyScope')}>
@@ -147,13 +148,17 @@ function MusicProcessor({ id }: { id: number }) {
           {preview.isPending || jobs.pending ? t('music.preparing') : progress && !progress.online && !running && progress.status !== 'succeeded' ? t('music.retry') : t('music.preview')}
         </Button>
       </div>
-      {progress && <div className="mt-4 space-y-2" role="status">
+      {progress && !(jobs.live && ['running', 'succeeded'].includes(progress.status)) && <div className="mt-4 space-y-2" role="status">
         <p>{t(progress.online ? 'music.online' : 'music.preview')} · {t('music.job_' + progress.status)} · {t('music.progress', { ...progress })} {progress.skipped ? t('music.skipped', { count: progress.skipped }) : ''}</p>
         <Progress aria-label={t('music.preview')} max={progress.total} value={progress.succeeded + progress.failed + (progress.skipped ?? 0)} />
         {progress.error && <Message variant="warning">{progress.reason === 'format' ? t('music.formats') : progress.status === 'failed' ? t('music.scanHint') : progress.error + ' ' + t('music.onlineHint')}</Message>}
+        {jobs.live && progress.status === 'cancelled' && <Button className={control} onClick={jobs.resume}>{t('music.backLocal')}</Button>}
         {running && <Button className={control} variant="outline" disabled={busy} onClick={jobs.cancel}>{t('music.cancel')}</Button>}
       </div>}
     </Panel>}
+    {jobs.live && ready && progress && !jobs.error && ['running', 'succeeded'].includes(progress.status) &&
+      <MusicMatches key={progress.id} progress={progress} ids={selected} mode={mode} backup={backup} busy={busy}
+        cancel={jobs.cancel} refresh={jobs.refresh} renderReview={review => <Review plan={review} disabled={busy} executing={execute.isPending} execute={execute.mutate} />} />}
     {plan && ready && <Panel title={t('music.review')} description={t('music.reference')} icon={<Check size={19} />}>
       <div className="space-y-4">
         <p className="font-semibold">{t('music.' + mode)} · {t('music.all', { count: items.length })}</p>
@@ -167,18 +172,10 @@ function MusicProcessor({ id }: { id: number }) {
         </div>}
         {items.slice(0, reviewLimit).map(item => <Change key={item.source} item={item} match={matches.get(item.track_id)} mode={mode} disabled={busy || running} choose={jobs.choose} />)}
         {items.length > reviewLimit && <Button className={control} variant="outline" onClick={() => setReviewLimit(reviewLimit + 50)}>{t('music.more')}</Button>}
-        {!items.length || blocked ? <Message variant="warning">{t(items.length ? 'music.blocked' : 'music.noItems')}</Message> :
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <p className="font-semibold">{t('music.all', { count: items.length })} · {t('music.' + mode)}</p>
-              <p className={muted}>{t(plan.backup ? 'music.backed' : 'music.noBackup')}</p>
-              {plan.expires_at && <p className={muted}>{t('targets.previewExpires', { value: new Date(plan.expires_at).toLocaleString(i18n.language) })}</p>}
-            </div>
-            <Button className={control} disabled={busy} onClick={() => execute.mutate(plan)}>{execute.isPending ? t('music.executing') : t('music.confirm')}</Button>
-          </div>}
+        <Confirmation plan={plan} disabled={busy} executing={execute.isPending} execute={execute.mutate} />
       </div>
     </Panel>}
-    {id > 0 && ready && !execute.isSuccess && <Panel title={t('music.tracks')} description={t('music.count', { count: tracks.length })}>
+    {id > 0 && ready && !jobs.live && !execute.isSuccess && <Panel title={t('music.tracks')} description={t('music.count', { count: tracks.length })}>
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <Button className={control} variant="outline" disabled={busy} onClick={() => { reset(); jobs.select(tracks.map(track => track.id)) }}>{t('music.selectAll')}</Button>
         <Button className={control} variant="outline" disabled={busy} onClick={() => { reset(); jobs.select([]) }}>{t('music.clear')}</Button>
@@ -204,7 +201,43 @@ function MusicProcessor({ id }: { id: number }) {
   </>
 }
 
-function Change({ item, match, mode, disabled, choose }: { disabled: boolean; choose: (track: number, key: string) => void; item: PlanItem; match?: PlanItem; mode: Mode }) {
+function isBlocked(plan: Plan) {
+  const items = plan.items ?? []
+  return plan.read_only || items.some(item => !item.target || item.warnings?.some(w => w.includes('CUE'))) ||
+    (plan.mode !== 'tags' && new Set(items.map(item => item.target)).size !== items.length)
+}
+
+interface ReviewProps { plan: Plan; disabled: boolean; executing: boolean; execute: (plan: Plan) => void }
+
+function Review(props: ReviewProps) {
+  const { t } = useTranslation()
+  const [limit, setLimit] = useState(30)
+  const items = props.plan.items ?? []
+  return <section className="space-y-3">
+    <h3 className="font-semibold">{t('music.review')}</h3>
+    {items.slice(0, limit).map(item => <Change key={item.source} item={item} mode={props.plan.mode} disabled />)}
+    {limit < items.length && <Button className={control} variant="outline" onClick={() => setLimit(limit + 30)}>{t('music.more')}</Button>}
+    <Confirmation {...props} />
+  </section>
+}
+
+function Confirmation({ plan, disabled, executing, execute }: ReviewProps) {
+  const { t, i18n } = useTranslation()
+  const mode = plan.mode
+  const items = plan.items ?? []
+  const blocked = isBlocked(plan)
+  return !items.length || blocked ? <Message variant="warning">{t(items.length ? 'music.blocked' : 'music.noItems')}</Message> :
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <div>
+        <p className="font-semibold">{t('music.all', { count: items.length })} · {t('music.' + mode)}</p>
+        <p className={muted}>{t(plan.backup ? 'music.backed' : 'music.noBackup')}</p>
+        {plan.expires_at && <p className={muted}>{t('targets.previewExpires', { value: new Date(plan.expires_at).toLocaleString(i18n.language) })}</p>}
+      </div>
+      <Button className={control} disabled={disabled} onClick={() => execute(plan)}>{executing ? t('music.executing') : t('music.confirm')}</Button>
+    </div>
+}
+
+function Change({ item, match, mode, disabled, choose }: { disabled: boolean; choose?: (track: number, key: string) => void; item: PlanItem; match?: PlanItem; mode: Mode }) {
   const { t } = useTranslation()
   const tags = item.tags
   const candidates = match?.candidates ?? item.candidates
@@ -217,10 +250,10 @@ function Change({ item, match, mode, disabled, choose }: { disabled: boolean; ch
     </dl>
     {mode !== 'rename' && tags && <p>{t('music.rewrite')} · {[tags.Title, tags.Artist, tags.Album, tags.TrackNumber, tags.Year, tags.Genre].filter(Boolean).join(' · ')}</p>}
     {item.selected && <p className="font-semibold">{t('music.chosen')} · {item.candidates?.find(c => c.key === item.selected)?.Provider}</p>}
-    {item.before && tags && (['Title', 'Artist', 'Album', 'Year'] as const).map(field => item.before![field] !== tags[field] &&
+    {item.before && tags && fields.map(field => item.before![field] !== tags[field] &&
       <p key={field}>{t('music.' + field.toLowerCase() + 'Field')} · {item.before![field] || '—'} → <strong>{tags[field] || '—'}</strong></p>)}
     {(match?.match || item.match) && <p className={muted}>{t('music.state_' + (match?.match || item.match))}</p>}
-    {candidates?.map((c, index) => <div key={c.key ?? index} className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+    {choose && candidates?.map((c, index) => <div key={c.key ?? index} className="flex min-w-0 flex-wrap items-center justify-between gap-2">
       {c.ArtworkURL && <img key={c.ArtworkURL} src={c.ArtworkURL} alt="" width={56} height={56} className="rounded-md object-cover"
         loading="lazy" decoding="async" referrerPolicy="no-referrer" onError={event => { event.currentTarget.hidden = true }} />}
       <p className={muted + ' min-w-0 flex-1 basis-44'}>{c.Provider} · {c.Title} · {c.Artist} {c.Album}{!!c.Year && ' · ' + c.Year} · {t('music.confidence')} {confidence(c.Confidence)}
@@ -228,7 +261,7 @@ function Change({ item, match, mode, disabled, choose }: { disabled: boolean; ch
       {match && c.key && item.track_id && <Button className={control} variant="outline" disabled={disabled || item.selected === c.key}
         onClick={() => choose(item.track_id!, c.key!)}>{t(item.selected === c.key ? 'music.chosen' : 'music.use')}</Button>}
     </div>)}
-    {item.selected && <Button className={control} disabled={disabled || !match} variant="outline" onClick={() => choose(item.track_id!, '')}>{t('music.restore')}</Button>}
+    {choose && item.selected && <Button className={control} disabled={disabled || !match} variant="outline" onClick={() => choose(item.track_id!, '')}>{t('music.restore')}</Button>}
     {match && !match.match && !candidates?.length && <p className={muted}>{t('music.noMatch')}</p>}
     {(match?.warnings ?? item.warnings)?.map(w => <Message key={w} variant="warning">{w}</Message>)}
   </article>

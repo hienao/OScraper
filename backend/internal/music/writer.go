@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	id3 "github.com/bogem/id3v2"
@@ -38,6 +39,9 @@ func (Writer) Verify(path string, e Tags) error {
 	got, err := Parse(path)
 	if err != nil {
 		return err
+	}
+	if e.AlbumArtist != "" && e.AlbumArtist != got.AlbumArtist || e.Genre != "" && e.Genre != got.Genre || e.TrackNumber > 0 && e.TrackNumber != got.TrackNumber || e.DiscNumber > 0 && e.DiscNumber != got.DiscNumber {
+		return errors.New("additional tag verification failed")
 	}
 	if e.Title != "" && got.Title != e.Title {
 		return fmt.Errorf("title verification failed")
@@ -72,11 +76,14 @@ func writeMP3(path string, t Tags, art []byte) error {
 	if t.AlbumArtist != "" {
 		tag.AddTextFrame("TPE2", id3.EncodingUTF8, t.AlbumArtist)
 	}
-	if t.TrackNumber > 0 && tag.GetTextFrame("TRCK").Text == "" {
-		tag.AddTextFrame("TRCK", id3.EncodingUTF8, fmt.Sprint(t.TrackNumber))
-	}
-	if t.DiscNumber > 0 {
-		tag.AddTextFrame("TPOS", id3.EncodingUTF8, fmt.Sprint(t.DiscNumber))
+	for key, num := range map[string]int{"TRCK": t.TrackNumber, "TPOS": t.DiscNumber} {
+		if num > 0 {
+			old := tag.GetTextFrame(key).Text
+			value := numberTag(old, num)
+			if value != old {
+				tag.AddTextFrame(key, id3.EncodingUTF8, value)
+			}
+		}
 	}
 	if len(art) > 0 {
 		tag.AddAttachedPicture(id3.PictureFrame{PictureType: id3.PTFrontCover, MimeType: "image/jpeg", Description: "cover", Encoding: id3.EncodingUTF8, Picture: art})
@@ -110,6 +117,16 @@ func writeMP3(path string, t Tags, art []byte) error {
 	}
 	return os.Rename(tmp, path)
 }
+func numberTag(old string, n int) string {
+	first, total, found := strings.Cut(old, "/")
+	if current, _ := strconv.Atoi(first); current == n {
+		return old
+	}
+	if found {
+		return fmt.Sprintf("%d/%s", n, total)
+	}
+	return fmt.Sprint(n)
+}
 func writeFLAC(path string, t Tags, art []byte) error {
 	f, err := flac.ParseFile(path)
 	if err != nil {
@@ -130,8 +147,17 @@ func writeFLAC(path string, t Tags, art []byte) error {
 	}
 	add := func(k, v string) {
 		if v != "" {
-			if values, _ := vc.Get(k); len(values) > 0 && (values[len(values)-1] == v || (k == "DATE" && dateYear(values[len(values)-1]) == t.Year) || k == "TRACKNUMBER" || k == "DISCNUMBER") {
-				return
+			if values, _ := vc.Get(k); len(values) > 0 {
+				old := values[len(values)-1]
+				if k == "TRACKNUMBER" {
+					v = numberTag(old, t.TrackNumber)
+				}
+				if k == "DISCNUMBER" {
+					v = numberTag(old, t.DiscNumber)
+				}
+				if old == v || k == "DATE" && dateYear(old) == t.Year {
+					return
+				}
 			}
 			keep := vc.Comments[:0]
 			for _, line := range vc.Comments {
@@ -292,10 +318,11 @@ func rewriteMP4Atoms(b []byte, t Tags, art []byte) ([]byte, bool) {
 func rewriteMetadata(b []byte, t Tags, art []byte, parent string) ([]byte, bool) {
 	var out []byte
 	changed := false
-	fields := []struct{ k, v string }{{"\xa9nam", t.Title}, {"\xa9ART", t.Artist}, {"\xa9alb", t.Album}, {"\xa9day", ""}}
+	fields := []struct{ k, v string }{{"\xa9nam", t.Title}, {"\xa9ART", t.Artist}, {"\xa9alb", t.Album}, {"\xa9day", ""}, {"aART", t.AlbumArtist}, {"\xa9gen", t.Genre}}
 	if t.Year > 0 {
 		fields[3].v = fmt.Sprint(t.Year)
 	}
+	numbers := map[string]int{"trkn": t.TrackNumber, "disk": t.DiscNumber}
 	for len(b) > 0 {
 		n := atomSize(b)
 		if n < 8 || n > len(b) {
@@ -305,6 +332,14 @@ func rewriteMetadata(b []byte, t Tags, art []byte, parent string) ([]byte, bool)
 		b = b[n:]
 		typ := atomType(a)
 		if parent == "ilst" {
+			if num := numbers[typ]; num > 0 {
+				if len(a) < 28 || atomType(a[8:]) != "data" {
+					return nil, false
+				}
+				a = bytes.Clone(a)
+				binary.BigEndian.PutUint16(a[26:], uint16(num))
+				delete(numbers, typ)
+			}
 			for i, f := range fields {
 				if f.k == typ && f.v != "" {
 					if typ == "\xa9day" && n >= 28 && dateYear(string(a[24:])) == t.Year {
@@ -335,6 +370,13 @@ func rewriteMetadata(b []byte, t Tags, art []byte, parent string) ([]byte, bool)
 		out = append(out, a...)
 	}
 	if parent == "ilst" {
+		for typ, num := range numbers {
+			if num > 0 {
+				data := make([]byte, 16)
+				binary.BigEndian.PutUint16(data[10:], uint16(num))
+				out = append(out, makeAtom(typ, makeAtom("data", data))...)
+			}
+		}
 		for _, f := range fields {
 			if f.v != "" {
 				out = append(out, makeAtom(f.k, dataAtom(f.v))...)

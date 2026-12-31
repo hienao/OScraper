@@ -21,6 +21,9 @@ import (
 )
 
 type Candidate struct {
+	Duration                                                  float64
+	Version, AlbumArtist, Genre                               string
+	TrackNumber, DiscNumber                                   int
 	Key                                                       string `json:"key,omitempty"`
 	Provider, ID, Title, Artist, Album, ArtworkURL, LyricsURL string
 	Year                                                      int
@@ -331,7 +334,9 @@ func (p HTTPProvider) lookup(ctx context.Context, t Tags, until *time.Time) ([]C
 	if p.ProviderName == "itunes" {
 		var v struct {
 			Results []struct {
-				TrackID                                                           int64
+				TrackTimeMillis, TrackID                                          int64
+				CollectionArtistName, PrimaryGenreName                            string
+				TrackNumber, DiscNumber                                           int
 				TrackName, ArtistName, CollectionName, ReleaseDate, ArtworkUrl100 string
 			}
 		}
@@ -341,7 +346,7 @@ func (p HTTPProvider) lookup(ctx context.Context, t Tags, until *time.Time) ([]C
 		var out []Candidate
 		for _, a := range v.Results {
 			if a.TrackID > 0 && a.TrackName != "" {
-				out = append(out, Candidate{ID: strconv.FormatInt(a.TrackID, 10), Title: a.TrackName, Artist: a.ArtistName, Album: a.CollectionName, Year: dateYear(a.ReleaseDate), ArtworkURL: a.ArtworkUrl100})
+				out = append(out, Candidate{Duration: float64(a.TrackTimeMillis) / 1000, AlbumArtist: a.CollectionArtistName, Genre: a.PrimaryGenreName, TrackNumber: a.TrackNumber, DiscNumber: a.DiscNumber, ID: strconv.FormatInt(a.TrackID, 10), Title: a.TrackName, Artist: a.ArtistName, Album: a.CollectionName, Year: dateYear(a.ReleaseDate), ArtworkURL: a.ArtworkUrl100})
 			}
 		}
 		if len(out) == 0 && len(v.Results) > 0 {
@@ -350,10 +355,15 @@ func (p HTTPProvider) lookup(ctx context.Context, t Tags, until *time.Time) ([]C
 		return out[:min(5, len(out))], nil
 	}
 	var v struct {
-		Results    []Candidate `json:"results"`
+		Results []struct {
+			ID, Title, Artist, Album, ArtworkURL string
+			Year                                 int
+		} `json:"results"`
 		Recordings []struct {
-			ID, Title string
-			Artists   []struct {
+			Length         int64
+			Disambiguation string
+			ID, Title      string
+			Artists        []struct {
 				Name string
 				Join string `json:"joinphrase"`
 			} `json:"artist-credit"`
@@ -367,8 +377,19 @@ func (p HTTPProvider) lookup(ctx context.Context, t Tags, until *time.Time) ([]C
 	if v.Results == nil && v.Recordings == nil {
 		return nil, errors.New("invalid candidate response")
 	}
+	// Preserve the original gateway contract. Unspecified units and
+	// additional gateway fields are never inferred as writable metadata.
+	var results []Candidate
+	for _, r := range v.Results {
+		results = append(results, Candidate{ID: r.ID, Title: r.Title, Artist: r.Artist, Album: r.Album, Year: r.Year, ArtworkURL: r.ArtworkURL})
+	}
 	for _, rec := range v.Recordings {
-		cand := Candidate{ID: rec.ID, Title: rec.Title, Year: dateYear(rec.FirstRelease)}
+		cand := Candidate{Version: rec.Disambiguation, ID: rec.ID, Title: rec.Title, Year: dateYear(rec.FirstRelease)}
+		// Only the built-in source supplies trusted units, and a recording
+		// with multiple releases does not identify a unique album.
+		if p.Endpoint == recordingEndpoint && len(rec.Releases) <= 1 {
+			cand.Duration = float64(rec.Length) / 1000
+		}
 		for _, a := range rec.Artists {
 			cand.Artist += a.Name + a.Join
 		}
@@ -382,9 +403,9 @@ func (p HTTPProvider) lookup(ctx context.Context, t Tags, until *time.Time) ([]C
 				cand.ArtworkURL = "https://coverartarchive.org/release/" + url.PathEscape(rel.ID) + "/front"
 			}
 		}
-		v.Results = append(v.Results, cand)
+		results = append(results, cand)
 	}
-	return slices.Clone(v.Results[:min(20, len(v.Results))]), nil
+	return slices.Clone(results[:min(20, len(results))]), nil
 }
 
 type PartialError struct{ error }
@@ -392,12 +413,18 @@ type PartialError struct{ error }
 type Matcher struct{ Providers []Provider }
 
 func (m Matcher) Match(ctx context.Context, t Tags) ([]Candidate, error) {
+	return m.MatchWithSource(ctx, t, nil)
+}
+func (m Matcher) MatchWithSource(ctx context.Context, t Tags, source func(string)) ([]Candidate, error) {
 	var out []Candidate
 	var problems []error
 	empty := false
 	for _, p := range m.Providers {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
+		}
+		if source != nil {
+			source(p.Name())
 		}
 		cs, e := p.Search(ctx, t)
 		if e != nil {
@@ -414,6 +441,18 @@ func (m Matcher) Match(ctx context.Context, t Tags) ([]Candidate, error) {
 				seen[c.ID] = true
 			}
 			c.Year = validYear(raw.Year)
+			c.AlbumArtist = clean(raw.AlbumArtist)
+			c.Genre = clean(raw.Genre)
+			if raw.TrackNumber > 0 && raw.TrackNumber <= 65535 {
+				c.TrackNumber = raw.TrackNumber
+			}
+			if raw.DiscNumber > 0 && raw.DiscNumber <= 65535 {
+				c.DiscNumber = raw.DiscNumber
+			}
+			c.Version = clean(raw.Version)
+			if raw.Duration > 0 && raw.Duration < 86400 && (raw.Version == "" || c.Version != "") {
+				c.Duration = raw.Duration
+			}
 			c.ArtworkURL = safeCover(p.Name(), raw.ArtworkURL)
 			var fields []string
 			for _, f := range []struct {

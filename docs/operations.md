@@ -104,7 +104,7 @@ The scanner currently handles local music only. In Compose, set `MUSIC_HOST_DIR`
 
 ### Music preview jobs
 
-在同一服务进程内，扫描、预览和候选任务共用最近的目标快照。扫描仍是同步操作。页面默认勾选全部曲目，包含尚未展开的行。可取消全选再勾选部分曲目。生成预览时不遍历目录、不联网。主动在线匹配默认优先网易云，失败后依次尝试 QQ 音乐、iTunes 中国区和 MusicBrainz，可取消或重试。默认保留本地标签，手选候选、重新预览并确认后才会应用。刷新同一浏览器标签页可恢复已提交的任务，需允许会话存储。新增文件不会进入旧快照。曲目变动、扫描过期或服务重启后请重扫。多文件执行可能部分成功，报错后先检查原文件和备份。
+在同一服务进程内，扫描、预览和候选任务共用最近的目标快照。扫描仍是同步操作。页面默认勾选全部曲目，包含尚未展开的行。可取消全选再勾选部分曲目。生成预览时不遍历目录、不联网。主动在线匹配默认优先网易云，失败后依次尝试 QQ 音乐、iTunes 中国区和 MusicBrainz，可取消或重试。默认保留本地标签，选用候选、重新预览并确认后才会应用。刷新同一浏览器标签页可恢复已提交的任务，需允许会话存储。新增文件不会进入旧快照。曲目变动、扫描过期或服务重启后请重扫。多文件执行可能部分成功，报错后先检查原文件和备份。
 
 1. Scan the local target at `POST /api/scrape-targets/:id/music/scans` or read the latest scan with GET. Use the returned scan ID and track IDs. Submission example for `POST /api/music/preview-jobs` follows.
 
@@ -118,6 +118,20 @@ The scanner currently handles local music only. In Compose, set `MUSIC_HOST_DIR`
 5. After explicit review send `POST /api/music/execute` with `target_id`, the local `plan_id` and `confirm: true`. The plan is single-use. Backup defaults to true. A changed file identity, size, mtime or CUE presence requires a fresh scan. This check does not hash audio content. Changes on disk during execution can still interrupt a batch.
 
 The synchronous compatibility endpoint `POST /api/music/preview` accepts a whole target or legacy paths. It may walk directories and no longer queries providers. For a 504, check the actual request path and proxy logs. The initial scan, legacy preview, full result download and execution can still take time. Increasing proxy timeouts is unnecessary for job polling.
+
+### Live matching
+
+For a target preview whose status advertises `live: true`, the web app adds `"live":true` to the **online** request in step 3. The original scope stays fixed. The local plan cannot be executed while the live task is active. Cancelling matching discards the draft and its review, then allows the user to return to the local plan. Existing clients can omit the flag to keep the earlier workflow.
+
+All paths below are relative to `/api/music/preview-jobs/:job` for the online job.
+
+- Poll the status and refresh the visible page when `version` advances. Use `GET /tracks?plan_id=…&state=all&offset=0&limit=24` (maximum 100) for rows, counts, decisions and draft revision. Filters are `all`, `matched` (including successful fallback), `empty` (including skipped lookups when all sources are disabled), `failed` (including incomplete searches), `matching` and `waiting`. The list reflects the current queue. Rows can move between filters.
+- Use `GET /tracks/:track?plan_id=…` for one track's candidates, local tags and audio properties. Neither GET searches a provider. An authorized, seekable file descriptor is passed to FFprobe with file and network protocols disabled. Details and eligibility checks share one probe per scan entry. The scanner never launches FFprobe. Unavailable values display as a dash. Lossy files may have no bit depth.
+- Each POST includes `target_id`, `scan_id`, the original local `plan_id` and current `revision`. A stale edit returns 409. With `POST /draft` add `track_id` and that track's opaque `key` (empty to keep local), or send `auto: true` or `auto: false` as a separate edit. Manual choices override automatic ones. The draft lives in server memory. Refreshing the same tab restores the job and decisions, and the user can request a fresh review.
+- `POST /retry` queues all current failures or just one failed `track_id`. Successful results, keys and choices stay in place. During matching, retries join the queue with the same providers. A retry after completion reloads settings.
+- Once the job succeeds, `POST /review` creates an immutable single-use plan for the adopted subset. It returns the job ID, base plan ID and revision. Changing the draft, retrying, cancelling or generating another review invalidates the prior review. Check each path and field. Use step 5 with the **new review ID**. Only confirmation can write. Backup remains enabled by default. Rename-only uses the candidate to build the path without writing tags.
+
+Automatic selection starts **off** for each job. It requires exactly one valid result from the first successful source with no earlier source error, a source ID, matching embedded title and artist (Unicode NFC, case folding to lowercase and collapsed whitespace), and compatible album and album artist when both sides supply them. Both durations must be 30–1800 seconds, differ by at most 2 seconds **and** by at most 1% of local duration. An FFprobe warning, unavailable descriptor support, CUE, missing evidence, ambiguous release or version indicators such as live, cover, remix or remaster require manual review. Custom gateway results have no trusted duration. The displayed metadata score is independent of this decision. Catalog coverage and version detection are limited, so review all proposed changes. A missing value retains the local field. Cover images are for preview only.
 
 ### Music metadata sources
 
@@ -147,7 +161,7 @@ Each gateway receives GET with URL-encoded `title`, `artist`, `album` and option
 
 Search and tests share per-source throttling in one process (300 ms minimum for each gateway). A 429 or 503 records a cooldown and allows immediate fallback. Check `reason` and `resume_at` for load shedding such as `search-shed` or `global`. Respect Retry-After seconds or HTTP date. Consecutive failures defer the next request by 1 then 2 seconds plus under 250 ms jitter. From the third failure, pause for at least one minute. A longer Retry-After wins. There is no busy retry loop. On recovery, retry failed tracks. Coordinate quotas separately across multiple instances.
 
-Track states are `unattempted` (no enabled source), `empty` (no hits), `matched`, `partial` (fallback succeeded), `incomplete` (errors plus empty responses) and `failed`. Add `retry_job` with the completed online job ID to the same online request to search only failed and incomplete tracks. Successful results and their keys remain available. The browser remembers job IDs and selection in session storage for refresh recovery.
+For compatibility jobs without the live flag, track states are `unattempted` (no enabled source), `empty` (no hits), `matched`, `partial` (fallback succeeded), `incomplete` (errors plus empty responses) and `failed`. Add `retry_job` with the completed online job ID to the same online request to search only failed and incomplete tracks. Successful results and their keys remain available. The browser remembers job IDs and selection in session storage for refresh recovery.
 
 POST `/api/music/preview-jobs/:job/select` against the completed online job, for example:
 

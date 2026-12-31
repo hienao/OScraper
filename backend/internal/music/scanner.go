@@ -20,7 +20,8 @@ type Tags struct {
 	TrackNumber, DiscNumber, Year            int
 	Duration                                 float64
 	Codec                                    string
-	Bitrate, SampleRate, Channels            int
+	Reliable                                 bool
+	BitDepth, Bitrate, SampleRate, Channels  int
 	EmbeddedArtwork, Cue                     bool
 }
 
@@ -111,6 +112,9 @@ func Parse(path string) (Tags, error) {
 			t.Year, _ = strconv.Atoi(tag.Year())
 			if f := tag.GetTextFrame("TPE2"); f.Text != "" {
 				t.AlbumArtist = f.Text
+			}
+			if f := tag.GetTextFrame("TPOS"); f.Text != "" {
+				t.DiscNumber, _ = strconv.Atoi(strings.Split(f.Text, "/")[0])
 			}
 			if f := tag.GetTextFrame("TRCK"); f.Text != "" {
 				t.TrackNumber, _ = strconv.Atoi(strings.Split(f.Text, "/")[0])

@@ -457,3 +457,117 @@ it('retries only failures from the completed matching job', async () => {
   fireEvent.click(await button('只重试失败曲目'))
   await waitFor(() => expect(calls('POST ' + jobs)[2]?.body).toMatchObject({ retry_job: 'failed', plan_id: plan.id }))
 })
+
+function liveFixture() {
+  const path = jobs + '/live'
+  const state = { ...job, live: true, online: true, id: 'live', status: 'running', version: 1, total: 3, failed: 1 }
+  const song = { name: '长文件名·Fixture.flac', artist: '甲', state: 'matched', count: 2, track_id: 1, source: 'netease', reason: 'ambiguous' }
+  const failure = { name: '乙.mp3', artist: '乙', state: 'failed', count: 0, track_id: 2, source: 'qqmusic', problem: 'HTTP 503' }
+  const waiting = { name: '丙.m4a', artist: '丙', state: 'matching', count: 0, track_id: 3, source: 'netease' }
+  const candidate = { Title: '候选甲', Artist: '甲', Album: '新专辑', Provider: 'netease', Confidence: .8, Explanation: 'title,artist', key: 'first' }
+  const second = { ...candidate, Title: '候选乙', key: 'second' }
+  const item = { source: '/music/长路径/Fixture.flac', track_id: 1, tags: { Title: '本地', Artist: '甲', Codec: 'FLAC', Duration: 195, SampleRate: 44100, BitDepth: 16 }, candidates: [candidate, second] }
+  const page = { progress: state, revision: 0, rows: [song, failure, waiting], counts: { all: 3, matched: 1, failed: 1, empty: 0, matching: 1, waiting: 0 }, auto: false, automatic: 0, chosen: 0, offset: 0, state: 'all' }
+  const route = (filter = 'all') => 'GET ' + path + '/tracks?plan_id=plan7&state=' + filter + '&offset=0&limit=24'
+  const ids = [1, 2, 3]
+  mock('GET ' + scans, { ...scan, tracks: ids.map(id => ({ id, title: 'Track' + id })) })
+  mock('GET ' + jobs + '/p', { ...job, live: true, total: 3, succeeded: 3 })
+  mock('GET ' + jobs + '/p/result', { ...plan, items: ids.map(id => ({ track_id: id, source: id + '.flac', target: id + 'b.flac' })) })
+  mock('POST ' + jobs, { ...job, live: true, total: 3 })
+  mock('GET ' + path, state)
+  mock(route(), page)
+  mock(route('failed'), { ...page, state: 'failed', rows: [failure] })
+  mock('GET ' + path + '/tracks/1?plan_id=plan7', { item, row: song, progress: state })
+  mock('GET ' + path + '/tracks/2?plan_id=plan7', { item: { ...item, track_id: 2, candidates: [], match: 'failed' }, row: failure, progress: state })
+  return { ids, path, state, page, route, song, item, second }
+}
+
+it('edits live matches before completion, restores the draft and confirms the reviewed subset only', async () => {
+  const { path, state, page, route, song, item, second } = liveFixture()
+  const view = mount('/music?target_id=7')
+  fireEvent.click(await button('生成预览'))
+  await button('在线匹配候选')
+  mock('POST ' + jobs, state)
+  fireEvent.click(await button('在线匹配候选'))
+  await screen.findByText('44100 Hz')
+  expect(calls('POST ' + jobs)[1].body).toMatchObject({ live: true, plan_id: 'plan7' })
+  expect(screen.queryByText('确认执行')).toBeNull()
+  expect(await button('查看变更预览')).toBeDisabled()
+  fireEvent.click(screen.getByRole('checkbox', { name: '只看变化' }))
+  expect(screen.queryByText('碟号')).toBeNull()
+  await selectOption('候选版本', '2. 候选乙 · 甲 · 新专辑')
+  const picked = { ...song, decision: 'manual', selected: 'second' }
+  const next = { ...state, version: 2 }
+  const draft = { ...page, revision: 1, chosen: 1, progress: next, rows: [picked, ...page.rows.slice(1)] }
+  mock('POST ' + path + '/draft', next)
+  mock('GET ' + path, next)
+  mock(route(), draft)
+  fireEvent.click(await button('选用此候选'))
+  await screen.findByText(/#2 · 待确认/)
+  expect(calls('POST ' + path + '/draft')[0].body).toEqual({ scan_id: '11', target_id: 7, plan_id: 'plan7', revision: 0, track_id: 1, key: 'second' })
+  view.unmount()
+  const finished = { ...next, status: 'succeeded', version: 3, succeeded: 2 }
+  mock('GET ' + path, finished)
+  mock(route(), { ...draft, progress: finished })
+  mount('/music?target_id=7')
+  await screen.findByText(/#2 · 待确认/)
+  expect(calls('POST ' + jobs)).toHaveLength(2)
+  expect(calls('GET ' + path + '/result')).toHaveLength(0)
+  expect(calls('GET ' + jobs + '/p/result')).toHaveLength(1)
+  const reviewed = { ...plan, job_id: 'live', base_plan_id: plan.id, revision: 1, id: 'subset', items: [{ ...item, selected: second.key, before: item.tags, tags: second, target: '/music/renamed.flac' }] }
+  mock('POST ' + path + '/review', { ...reviewed, items: [{ ...reviewed.items[0], track_id: 999 }] })
+  fireEvent.click(await button('查看变更预览'))
+  await screen.findByText('预览目标不匹配')
+  expect(screen.queryByText('确认执行')).toBeNull()
+  mock('POST ' + path + '/review', reviewed)
+  fireEvent.click(await button('查看变更预览'))
+  const confirm = await button('确认执行')
+  expect(await button('保留本地')).toBeDisabled()
+  expect(calls('POST ' + execute)).toHaveLength(0)
+  mock('POST ' + execute, { plan_id: 'subset', executed: true })
+  fireEvent.click(confirm)
+  await waitFor(() => expect(calls('POST ' + execute)[0]?.body).toEqual({ target_id: 7, plan_id: 'subset', confirm: true }))
+})
+
+it('filters a live job, retries one failure, enables auto without executing and cancels', async () => {
+  const { path, state, ids, page, route } = liveFixture()
+  sessionStorage.setItem('music-preview-job', JSON.stringify({ target: 7, scan: '11', mode: 'rename', backup: true, local: 'p', livePlan: 'plan7', online: 'live', ids }))
+  mount('/music?target_id=7')
+  fireEvent.click(await button('失败 1'))
+  await screen.findByText('HTTP 503')
+  mock('POST ' + path + '/retry', state)
+  fireEvent.click(await button('重试此曲'))
+  await waitFor(() => expect(calls('POST ' + path + '/retry')[0]?.body).toMatchObject({ track_id: 2, plan_id: plan.id, revision: 0 }))
+  const next = { ...state, version: 2 }
+  mock('POST ' + path + '/draft', next)
+  mock('GET ' + path, next)
+  mock(route('failed'), { ...page, revision: 2, progress: next, rows: [], state: 'failed', auto: true })
+  const auto = screen.getByRole('checkbox', { name: '自动选用高置信度结果' })
+  expect(auto).not.toBeChecked()
+  fireEvent.click(auto)
+  await waitFor(() => expect(calls('POST ' + path + '/draft')[0]?.body).toMatchObject({ auto: true }))
+  await screen.findByText('此筛选下暂无曲目。')
+  mock('POST ' + path + '/cancel', { cancelled: true })
+  mock('GET ' + path, { ...next, status: 'cancelled', plan_id: undefined })
+  fireEvent.click(await button('取消任务'))
+  await button('返回本地预览')
+  expect(calls('POST ' + execute)).toHaveLength(0)
+  expect(screen.queryByText('确认执行')).toBeNull()
+})
+
+it('drops a late live page after changing targets and never restores the old confirmation', async () => {
+  const { ids, route, page } = liveFixture()
+  sessionStorage.setItem('music-preview-job', JSON.stringify({ target: 7, scan: '11', mode: 'rename', backup: true, local: 'p', livePlan: 'plan7', online: 'live', ids }))
+  mock('GET ' + base + '/8', { ...target, id: 8 })
+  mock('GET /api/music/roots?target_id=8', { roots: ['/music'] })
+  mock('GET ' + base + '/8/music/scans', null)
+  const late = pending(route())
+  const { router } = mount('/music?target_id=7')
+  await waitFor(() => expect(calls(route())).toHaveLength(1))
+  await act(async () => { await router.navigate('/music?target_id=8') })
+  await button('扫描音乐')
+  await act(async () => late(page))
+  expect(screen.queryByText('长文件名·Fixture.flac')).toBeNull()
+  expect(screen.queryByText('确认执行')).toBeNull()
+  expect(calls('POST ' + execute)).toHaveLength(0)
+})

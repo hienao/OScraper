@@ -68,15 +68,18 @@ type musicPlanItem struct {
 	Warnings   []string          `json:"warnings,omitempty"`
 }
 type musicPlan struct {
-	root      string
-	ID        string          `json:"id"`
-	TargetID  uint            `json:"target_id,omitempty"`
-	ScanID    string          `json:"scan_id,omitempty"`
-	ReadOnly  bool            `json:"read_only"`
-	Mode      string          `json:"mode"`
-	Backup    bool            `json:"backup"`
-	Items     []musicPlanItem `json:"items"`
-	ExpiresAt time.Time       `json:"expires_at"`
+	ReviewJob  string `json:"job_id,omitempty"`
+	BasePlanID string `json:"base_plan_id,omitempty"`
+	Revision   uint64 `json:"revision,omitempty"`
+	root       string
+	ID         string          `json:"id"`
+	TargetID   uint            `json:"target_id,omitempty"`
+	ScanID     string          `json:"scan_id,omitempty"`
+	ReadOnly   bool            `json:"read_only"`
+	Mode       string          `json:"mode"`
+	Backup     bool            `json:"backup"`
+	Items      []musicPlanItem `json:"items"`
+	ExpiresAt  time.Time       `json:"expires_at"`
 }
 
 func NewMusicHandler(db *gorm.DB, roots []string) *MusicHandler {
@@ -171,7 +174,11 @@ func (h *MusicHandler) scan(id uint, root string, entries map[uint]musicEntry) (
 			return nil, err
 		}
 		tr := model.MusicTrack{TargetID: &id, Path: p, Artist: tags.Artist, AlbumArtist: tags.AlbumArtist, Album: tags.Album, Title: tags.Title, Genre: tags.Genre, Codec: tags.Codec, TrackNumber: tags.TrackNumber, DiscNumber: tags.DiscNumber, Year: tags.Year, Duration: tags.Duration, Bitrate: tags.Bitrate, SampleRate: tags.SampleRate, Channels: tags.Channels, EmbeddedArtwork: tags.EmbeddedArtwork, Cue: tags.Cue}
-		files = append(files, musicEntry{p, info, tags})
+		files = append(files, musicEntry{p, info, tags, sync.OnceValue(func() music.Tags {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			return music.AudioInfo(ctx, root, p, info, tags)
+		})})
 		tracks = append(tracks, tr)
 	}
 	err = h.db.Transaction(func(tx *gorm.DB) error {
@@ -414,10 +421,36 @@ func (h *MusicHandler) Execute(c *gin.Context) {
 			}
 		}
 	}
+	// Planning and checking a large subset may take time. Re-read the
+	// target permissions before consuming the reviewed plan.
+	if p.ReviewJob != "" {
+		target := h.localTarget(c, p.TargetID)
+		if target == nil {
+			return
+		}
+		if target.RootPath != p.root || (p.Mode != "tags" && !target.RenameEnabled) {
+			response.Conflict(c, "music.changed", "Target changed")
+			return
+		}
+	}
 	h.mu.Lock()
 	_, ok = h.plans[p.ID]
 	ok = ok && time.Now().Before(p.ExpiresAt)
-	delete(h.plans, p.ID)
+	// A live session can only execute its current, immutable subset preview.
+	if p.ReviewJob != "" {
+		job := h.jobs[p.ReviewJob]
+		ok = ok && job != nil && job.req.Live && job.Status == "succeeded" && job.PlanID == p.BasePlanID && job.review == p.ID && job.revision == p.Revision
+	} else {
+		for _, job := range h.jobs {
+			if job.req.Live && job.PlanID == p.ID {
+				ok = false
+				break
+			}
+		}
+	}
+	if ok {
+		delete(h.plans, p.ID)
+	}
 	if ok && p.ScanID != "" {
 		h.invalidateMusic(p.TargetID)
 	}
