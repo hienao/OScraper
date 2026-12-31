@@ -82,10 +82,12 @@ func credits(names []performer) string {
 }
 
 type netSong struct {
-	ID      int64
-	Name    string
-	Artists []performer
-	Album   struct {
+	Duration, Dt int64
+	Alias        []string
+	ID           int64
+	Name         string
+	Artists      []performer
+	Album        struct {
 		Name, PicURL string
 		PublishTime  int64
 	}
@@ -129,7 +131,7 @@ func decodeNetEase(data []byte, detail bool) ([]Candidate, error) {
 			continue
 		}
 		seen[s.ID] = true
-		out = append(out, Candidate{ID: strconv.FormatInt(s.ID, 10), Title: clean(s.Name), Artist: credits(s.Artists), Album: clean(s.Album.Name), Year: publishYear(s.Album.PublishTime / 1000), ArtworkURL: safeCover("netease", s.Album.PicURL)})
+		out = append(out, Candidate{Duration: float64(max(s.Duration, s.Dt)) / 1000, Version: strings.Join(s.Alias, " / "), ID: strconv.FormatInt(s.ID, 10), Title: clean(s.Name), Artist: credits(s.Artists), Album: clean(s.Album.Name), Year: publishYear(s.Album.PublishTime / 1000), ArtworkURL: safeCover("netease", s.Album.PicURL)})
 		if len(out) == 5 {
 			break
 		}
@@ -166,6 +168,12 @@ func (p HTTPProvider) enrichNetEase(ctx context.Context, cs []Candidate) {
 			if c.ID != d.ID {
 				continue
 			}
+			if c.Duration == 0 {
+				c.Duration = d.Duration
+			}
+			if c.Version == "" {
+				c.Version = d.Version
+			}
 			if c.Year == 0 {
 				c.Year = d.Year
 			}
@@ -190,6 +198,7 @@ func decodeQQ(data []byte) ([]Candidate, error) {
 		Data                  struct {
 			Song struct {
 				List []struct {
+					Interval                      int64
 					SongID                        int64
 					SongName, AlbumName, AlbumMid string
 					Singer                        []performer
@@ -226,7 +235,7 @@ func decodeQQ(data []byte) ([]Candidate, error) {
 		if s.AlbumMid != "" {
 			cover = safeCover("qqmusic", "https://y.gtimg.cn/music/photo_new/T002R300x300M000"+s.AlbumMid+".jpg")
 		}
-		out = append(out, Candidate{ID: strconv.FormatInt(s.SongID, 10), Title: clean(s.SongName), Artist: credits(s.Singer), Album: clean(s.AlbumName), Year: publishYear(s.PubTime), ArtworkURL: cover})
+		out = append(out, Candidate{Duration: float64(s.Interval), ID: strconv.FormatInt(s.SongID, 10), Title: clean(s.SongName), Artist: credits(s.Singer), Album: clean(s.AlbumName), Year: publishYear(s.PubTime), ArtworkURL: cover})
 		if len(out) == 5 {
 			break
 		}

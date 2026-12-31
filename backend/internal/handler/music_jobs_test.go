@@ -62,6 +62,7 @@ func TestMusicPreviewJobs(t *testing.T) {
 	router.POST("/jobs", h.StartMusicJob)
 	router.GET("/jobs/:job", h.MusicStatus)
 	router.GET("/jobs/:job/result", h.MusicResult)
+	router.GET("/jobs/:job/tracks", h.MatchTracks)
 	router.POST("/jobs/:job/cancel", h.CancelMusicJob)
 	router.POST("/execute", h.Execute)
 	call := func(path string, body gin.H, status int) gin.H {
@@ -133,6 +134,29 @@ func TestMusicPreviewJobs(t *testing.T) {
 		t.Fatal("wrong snapshot")
 	}
 	execute := gin.H{"target_id": target.ID, "confirm": true, "plan_id": status["plan_id"]}
+	// A queued large job publishes indexed pages without walking the
+	// library or waiting for a provider. Cancelling it must revoke the board.
+	for range cap(h.onlineSlots) {
+		h.onlineSlots <- struct{}{}
+	}
+	body["plan_id"] = status["plan_id"]
+	body["live"] = true
+	large := "/jobs/" + call("/jobs", body, 202)["id"].(string)
+	startPage := time.Now()
+	uri := large + "/tracks?state=waiting&offset=950&limit=24&plan_id=" + status["plan_id"].(string)
+	page := call(uri, nil, 200)
+	raw, _ = json.Marshal(page)
+	t.Logf("%d tracks, page of 24 near end: %d bytes in %s", n, len(raw), time.Since(startPage))
+	if len(raw) > 8192 || len(page["rows"].([]any)) != 24 || page["counts"].(map[string]any)["waiting"] != float64(n) || hits.Load() != 0 {
+		t.Fatal(page)
+	}
+	call(large+"/cancel", gin.H{}, 200)
+	call(uri, nil, 409)
+	for range cap(h.onlineSlots) {
+		<-h.onlineSlots
+	}
+	delete(body, "live")
+	delete(body, "plan_id")
 	call(path+"/cancel", gin.H{}, 200)
 	call("/execute", execute, 409)
 	// Occupy local worker slots so cancellation deterministically wins before publication.

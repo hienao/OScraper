@@ -15,9 +15,10 @@ import (
 )
 
 type musicEntry struct {
-	path string
-	info os.FileInfo
-	tags music.Tags
+	path  string
+	info  os.FileInfo
+	tags  music.Tags
+	audio func() music.Tags
 }
 
 func (e musicEntry) valid(g *music.AccessGuard) bool {
@@ -33,6 +34,7 @@ func (e musicEntry) valid(g *music.AccessGuard) bool {
 }
 
 type musicJobRequest struct {
+	Live     bool     `json:"live"`
 	RetryJob string   `json:"retry_job,omitempty"`
 	TargetID uint     `json:"target_id"`
 	ScanID   string   `json:"scan_id"`
@@ -43,6 +45,8 @@ type musicJobRequest struct {
 	Paths    []string `json:"paths"`
 }
 type musicProgress struct {
+	Live      bool   `json:"live,omitempty"`
+	Version   uint64 `json:"version,omitempty"`
 	ID        string `json:"id"`
 	TargetID  uint   `json:"target_id"`
 	ScanID    string `json:"scan_id"`
@@ -57,6 +61,7 @@ type musicProgress struct {
 	Error     string `json:"error,omitempty"`
 }
 type musicJob struct {
+	*matchBoard
 	providers []music.Provider
 	prior     []musicPlanItem
 	musicProgress
@@ -68,6 +73,7 @@ type musicJob struct {
 
 // All job transitions, including publication and revocation, hold h.mu.
 func (h *MusicHandler) revoke(j *musicJob) {
+	h.dropReview(j)
 	j.cancel()
 	delete(h.jobs, j.ID)
 	if !j.Online {
@@ -86,7 +92,7 @@ func (h *MusicHandler) StartMusicJob(c *gin.Context) {
 	if !bindJSON(c, &r) {
 		return
 	}
-	if r.TargetID == 0 || r.ScanID == "" || len(r.TrackIDs) == 0 || r.Paths != nil || (r.Mode != "rename" && r.Mode != "tags" && r.Mode != "tags_and_rename") {
+	if (r.Live && (r.PlanID == "" || r.RetryJob != "")) || r.TargetID == 0 || r.ScanID == "" || len(r.TrackIDs) == 0 || r.Paths != nil || (r.Mode != "rename" && r.Mode != "tags" && r.Mode != "tags_and_rename") {
 		response.BadRequest(c, "music.selection", "Choose tracks and a mode from a completed scan")
 		return
 	}
@@ -124,7 +130,7 @@ func (h *MusicHandler) StartMusicJob(c *gin.Context) {
 	var prior []musicPlanItem
 	if online {
 		p, ok := h.plans[r.PlanID]
-		if !ok || time.Now().After(p.ExpiresAt) || p.ScanID != scan.ID || p.TargetID != r.TargetID || p.Mode != r.Mode || p.Backup != r.Backup || len(p.Items) != len(r.TrackIDs) {
+		if !ok || p.ReviewJob != "" || time.Now().After(p.ExpiresAt) || p.ScanID != scan.ID || p.TargetID != r.TargetID || p.Mode != r.Mode || p.Backup != r.Backup || len(p.Items) != len(r.TrackIDs) {
 			h.mu.Unlock()
 			response.Conflict(c, "music.preview_expired", "Generate a new preview")
 			return
@@ -145,7 +151,7 @@ func (h *MusicHandler) StartMusicJob(c *gin.Context) {
 		if j.TargetID != r.TargetID || j.Online != online {
 			continue
 		}
-		if j.Status == "running" && j.req.RetryJob == r.RetryJob && j.req.PlanID == r.PlanID && j.req.Mode == r.Mode && j.req.Backup == r.Backup && slices.Equal(j.req.TrackIDs, r.TrackIDs) {
+		if j.Status == "running" && j.req.Live == r.Live && j.req.RetryJob == r.RetryJob && j.req.PlanID == r.PlanID && j.req.Mode == r.Mode && j.req.Backup == r.Backup && slices.Equal(j.req.TrackIDs, r.TrackIDs) {
 			progress := j.musicProgress
 			h.mu.Unlock()
 			response.Accepted(c, progress)
@@ -154,7 +160,7 @@ func (h *MusicHandler) StartMusicJob(c *gin.Context) {
 	}
 	if r.RetryJob != "" {
 		old := h.jobs[r.RetryJob]
-		if !online || old == nil || !old.Online || old.Status != "succeeded" || old.PlanID != r.PlanID || old.Failed == 0 || time.Now().After(old.expires) {
+		if !online || old == nil || old.req.Live || !old.Online || old.Status != "succeeded" || old.PlanID != r.PlanID || old.Failed == 0 || time.Now().After(old.expires) {
 			h.mu.Unlock()
 			response.Conflict(c, "music.retry", "Failed matching task unavailable")
 			return
@@ -172,9 +178,12 @@ func (h *MusicHandler) StartMusicJob(c *gin.Context) {
 	}
 	ctx, cancel := context.WithDeadline(context.Background(), expires)
 	j := &musicJob{prior: prior, providers: providers, req: r, cancel: cancel, expires: expires, musicProgress: musicProgress{
-		ID: uuid.NewString(), TargetID: r.TargetID, ScanID: r.ScanID, Online: online,
+		Live: !online || r.Live, ID: uuid.NewString(), TargetID: r.TargetID, ScanID: r.ScanID, Online: online,
 		PlanID: r.PlanID, Status: "running", Total: len(r.TrackIDs),
 	}}
+	if r.Live {
+		j.initBoard(h.plans[r.PlanID])
+	}
 	h.jobs[j.ID] = j
 	progress := j.musicProgress
 	h.mu.Unlock()
@@ -205,6 +214,10 @@ func (h *MusicHandler) runMusic(ctx context.Context, j *musicJob, s musicScan) {
 	case slots <- struct{}{}:
 		defer func() { <-slots }()
 	case <-ctx.Done():
+		return
+	}
+	if j.req.Live {
+		h.runBoard(ctx, j, s)
 		return
 	}
 	p := musicPlan{ID: j.req.PlanID, TargetID: s.TargetID, ScanID: s.ID, root: s.root, Mode: j.req.Mode, Backup: j.req.Backup, ExpiresAt: j.expires}
@@ -328,6 +341,7 @@ func (h *MusicHandler) CancelMusicJob(c *gin.Context) {
 			}
 			delete(h.plans, j.PlanID)
 		}
+		h.dropReview(j)
 		j.cancel()
 		j.Status = "cancelled"
 		j.result = musicPlan{}
@@ -359,7 +373,7 @@ func (h *MusicHandler) SelectMusic(c *gin.Context) {
 	scan := h.scans[r.TargetID]
 	valid := func() bool {
 		now := time.Now()
-		return j != nil && h.jobs[j.ID] == j && j.Online && j.Status == "succeeded" &&
+		return j != nil && !j.req.Live && h.jobs[j.ID] == j && j.Online && j.Status == "succeeded" &&
 			j.PlanID == r.PlanID && j.TargetID == r.TargetID && scan.ID == r.ScanID && p.ScanID == r.ScanID &&
 			p.TargetID == r.TargetID && t.RootPath == p.root && (p.Mode == "tags" || t.RenameEnabled) &&
 			now.Before(p.ExpiresAt) && now.Before(j.expires) && now.Before(scan.CreatedAt.Add(24*time.Hour))
@@ -397,16 +411,8 @@ func (h *MusicHandler) SelectMusic(c *gin.Context) {
 				return
 			}
 			cand := match.Candidates[index]
-			tags.Title = cand.Title
-			if cand.Year > 0 {
-				tags.Year = cand.Year
-			}
-			if cand.Artist != "" {
-				tags.Artist = cand.Artist
-			}
-			if cand.Album != "" {
-				tags.Album = cand.Album
-			}
+			// The compatibility API has always selected four fields.
+			tags = applyCandidate(tags, music.Candidate{Title: cand.Title, Artist: cand.Artist, Album: cand.Album, Year: cand.Year})
 		}
 		item := newMusicItem(e.path, tags)
 		item.TrackID = id
